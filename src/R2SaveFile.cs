@@ -63,6 +63,19 @@ namespace R2Trainer
         public const int DebugMenu = 187;
         public const int AutoBattle = 195;
         public const int SkipEncounters = 196;
+        public const int ReturnWood = 96;
+        public const int Light = 244;
+        public const int SacredRing = 202;
+        public const int Mimic = 68;
+        public const int MimicQuest = 63;
+        public const int Ruby = 51;
+        public const int Photos = 69;
+        public const int Tablet = 44;
+        public const int Talisman = 236;
+        public const int IronPlate = 237;
+        public const int Peach = 239;
+        public const int Uhaan = 238;
+        public const int TienRepair = 48;
 
         public static readonly CharacterDef[] Characters =
         {
@@ -83,12 +96,25 @@ namespace R2Trainer
             List<KeyValuePair<int, string>> labels = new List<KeyValuePair<int, string>>();
             labels.Add(new KeyValuePair<int, string>(Money, "钱包 A（VAR94）"));
             labels.Add(new KeyValuePair<int, string>(Money2, "钱包 B（VAR198）"));
-            labels.Add(new KeyValuePair<int, string>(Item1, "回复道具（世色癌）"));
-            labels.Add(new KeyValuePair<int, string>(Item2, "糖果（おかし）"));
-            labels.Add(new KeyValuePair<int, string>(Item3, "元气药（元気の薬）"));
+            labels.Add(new KeyValuePair<int, string>(Item1, "世色癌（VAR95，+10HP）"));
+            labels.Add(new KeyValuePair<int, string>(Item2, "おかし（VAR241，回满HP）"));
+            labels.Add(new KeyValuePair<int, string>(Item3, "元気の薬（VAR243，回满HP）"));
             labels.Add(new KeyValuePair<int, string>(DebugMenu, "省时：调试菜单"));
             labels.Add(new KeyValuePair<int, string>(AutoBattle, "省时：自动战斗"));
             labels.Add(new KeyValuePair<int, string>(SkipEncounters, "省时：关闭随机杂兵战"));
+            labels.Add(new KeyValuePair<int, string>(ReturnWood, "帰り木数量（VAR96）"));
+            labels.Add(new KeyValuePair<int, string>(Light, "ライト（VAR244，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(SacredRing, "少魔指輪（VAR202，全局）"));
+            labels.Add(new KeyValuePair<int, string>(Mimic, "ミミック状态（VAR68，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(MimicQuest, "ミミック母事件（VAR63，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(Ruby, "ルビー（VAR51，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(Photos, "写真进度（VAR69，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(Tablet, "石盤（VAR44，多章复用）"));
+            labels.Add(new KeyValuePair<int, string>(Talisman, "御札（VAR236，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(IronPlate, "鉄の板（VAR237，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(Peach, "桃りんご（VAR239，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(Uhaan, "うはあん（VAR238，R 章）"));
+            labels.Add(new KeyValuePair<int, string>(TienRepair, "チューリップ修复（VAR48，R 章）"));
             for (int i = 0; i < Characters.Length; i++)
             {
                 CharacterDef c = Characters[i];
@@ -157,14 +183,15 @@ namespace R2Trainer
                 throw new InvalidDataException("存档版本不是 0x350200。");
 
             int pageOffset = ReadInt32(bytes, VarSysOffset);
-            if (pageOffset < HeaderSize || pageOffset + 16 > bytes.Length)
+            if (pageOffset < HeaderSize || (long)pageOffset + 16L > bytes.Length)
                 throw new InvalidDataException("变量页偏移无效。");
 
             int size = ReadInt32(bytes, pageOffset);
             int pageNo = ReadInt32(bytes, pageOffset + 4);
             if (pageNo != 0)
                 throw new InvalidDataException("存档的第 0 页变量不存在。");
-            if (size <= 0 || size > MaxVariables * 2 || pageOffset + 16 + size > bytes.Length)
+            if (size <= 0 || (size & 1) != 0 || size > MaxVariables * 2 ||
+                (long)pageOffset + 16L + size > bytes.Length)
                 throw new InvalidDataException("变量页大小无效。");
 
             SaveFile result = new SaveFile();

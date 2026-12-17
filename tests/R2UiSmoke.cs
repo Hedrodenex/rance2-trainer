@@ -10,6 +10,34 @@ namespace R2Trainer.Tests
 {
     internal static class UiSmoke
     {
+        private static void SelectEquipmentChoice(ComboBox combo, int id)
+        {
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                EquipmentChoice choice = combo.Items[i] as EquipmentChoice;
+                if (choice != null && choice.Id == id)
+                {
+                    combo.SelectedItem = choice;
+                    return;
+                }
+            }
+            throw new InvalidDataException("装备下拉缺少编号 " + id);
+        }
+
+        private static void SelectStoryChoice(ComboBox combo, int value)
+        {
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                StoryEnumOption option = combo.Items[i] as StoryEnumOption;
+                if (option != null && option.Value == value)
+                {
+                    combo.SelectedItem = option;
+                    return;
+                }
+            }
+            throw new InvalidDataException("剧情物品下拉缺少取值 " + value);
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -25,6 +53,12 @@ namespace R2Trainer.Tests
                 Application.SetCompatibleTextRenderingDefault(false);
 
                 string expectedSave = Path.GetFullPath(args[1]);
+                StartupOptions options = StartupOptionsParser.Parse(new[] { "R2Trainer.exe", "--tab=story", "--game", "GameDir" });
+                if (options.TabIndex != 3 || options.GameDirectory != "GameDir")
+                    throw new InvalidDataException("命令行参数解析没有保留先出现的标签页。");
+                StartupOptions reversed = StartupOptionsParser.Parse(new[] { "R2Trainer.exe", "--game", "GameDir", "--tab=checkup" });
+                if (reversed.TabIndex != 4 || reversed.GameDirectory != "GameDir")
+                    throw new InvalidDataException("命令行参数解析没有保留后出现的标签页。");
                 using (MainForm form = new MainForm())
                 {
                     form.ConfigureStartup(args[0], 0);
@@ -49,8 +83,11 @@ namespace R2Trainer.Tests
                         throw new InvalidDataException("修改器载入了错误的存档路径。");
 
                     TabControl tabs = (TabControl)typeof(MainForm).GetField("tabs", privateInstance).GetValue(form);
-                    if (tabs == null || tabs.TabPages.Count != 5 || tabs.TabPages[4].Text != "备份与恢复")
-                        throw new InvalidDataException("备份与恢复标签页没有正确创建。");
+                    if (tabs == null || tabs.TabPages.Count != 7 ||
+                        tabs.TabPages[2].Text != "装备与属性" || tabs.TabPages[3].Text != "剧情物品" ||
+                        tabs.TabPages[4].Text != "体检与进度" || tabs.TabPages[5].Text != "高级变量" ||
+                        tabs.TabPages[6].Text != "备份与恢复")
+                        throw new InvalidDataException("标签页没有按预期创建。");
                     ComboBox levelChar = (ComboBox)typeof(MainForm).GetField("cmbLevelChar", privateInstance).GetValue(form);
                     if (levelChar == null || levelChar.Items.Count != 5)
                         throw new InvalidDataException("升级助手角色列表不完整。");
@@ -108,6 +145,63 @@ namespace R2Trainer.Tests
                         Convert.ToInt32(grid.Rows[0].Cells[6].Value) != 13)
                         throw new InvalidDataException("直升后六维成长不符合预期。");
 
+                    ComboBox equipChar = (ComboBox)typeof(MainForm).GetField("cmbEquipChar", privateInstance).GetValue(form);
+                    ComboBox weaponCombo = (ComboBox)typeof(MainForm).GetField("cmbWeapon", privateInstance).GetValue(form);
+                    ComboBox armorCombo = (ComboBox)typeof(MainForm).GetField("cmbArmor", privateInstance).GetValue(form);
+                    ComboBox itemCombo = (ComboBox)typeof(MainForm).GetField("cmbItem", privateInstance).GetValue(form);
+                    if (equipChar == null || weaponCombo == null || armorCombo == null || itemCombo == null)
+                        throw new InvalidDataException("装备下拉控件缺失。");
+                    equipChar.SelectedIndex = 0;
+
+                    SelectEquipmentChoice(weaponCombo, 5);
+                    if (Convert.ToInt32(grid.Rows[0].Cells[7].Value) != 5 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[8].Value) != 42 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[9].Value) != 5)
+                        throw new InvalidDataException("武器选择没有同步联动数值。");
+                    SelectEquipmentChoice(armorCombo, 4);
+                    if (Convert.ToInt32(grid.Rows[0].Cells[10].Value) != 4 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[11].Value) != 30)
+                        throw new InvalidDataException("防具选择没有同步联动数值。");
+                    SelectEquipmentChoice(itemCombo, 3);
+                    if (Convert.ToInt32(grid.Rows[0].Cells[12].Value) != 3 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[3].Value) != 17)
+                        throw new InvalidDataException("饰品选择没有按原版规则调整六维。");
+
+                    NumericUpDown returnWood = (NumericUpDown)typeof(MainForm).GetField("numReturnWood", privateInstance).GetValue(form);
+                    ComboBox[] storyCombos = (ComboBox[])typeof(MainForm).GetField("storyCombos", privateInstance).GetValue(form);
+                    Label progressLabel = (Label)typeof(MainForm).GetField("lblProgress", privateInstance).GetValue(form);
+                    Label storyStage = (Label)typeof(MainForm).GetField("lblStoryStage", privateInstance).GetValue(form);
+                    if (returnWood == null || storyCombos == null || progressLabel == null || storyStage == null || String.IsNullOrEmpty(storyStage.Text))
+                        throw new InvalidDataException("剧情物品或进度控件缺失。");
+                    if (returnWood.Maximum != 65535 || returnWood.Value != 150 || !progressLabel.Text.Contains("帰り木 150"))
+                        throw new InvalidDataException("帰り木数量在载入时没有保留 16 位原值。");
+                    if (typeof(MainForm).GetField("storyToolTip", privateInstance).GetValue(form) == null)
+                        throw new InvalidDataException("剧情物品说明的 ToolTip 没有被窗体持有。");
+                    returnWood.Value = 5;
+                    int mimicIndex = StoryItemCatalog.IndexOfVar(GameVars.Mimic);
+                    ComboBox mimicCombo = storyCombos[mimicIndex];
+                    if (mimicCombo == null)
+                        throw new InvalidDataException("ミミック枚举下拉缺失。");
+                    SelectStoryChoice(mimicCombo, 2);
+                    if (!progressLabel.Text.Contains("已完成母事件") || !progressLabel.Text.Contains("帰り木 5"))
+                        throw new InvalidDataException("剧情物品修改未即时反映到进度概览。");
+
+                    first.Level.Value = 20;
+                    MethodInfo fixAll = typeof(MainForm).GetMethod("FixAll_Click", privateInstance);
+                    if (fixAll == null)
+                        throw new MissingMethodException("体检处理方法缺失。");
+                    tabs.SelectedIndex = 4;
+                    ListView issues = (ListView)typeof(MainForm).GetField("lvIssues", privateInstance).GetValue(form);
+                    Label checkSummary = (Label)typeof(MainForm).GetField("lblCheckSummary", privateInstance).GetValue(form);
+                    if (issues == null || issues.Items.Count == 0 || checkSummary == null || !checkSummary.Text.Contains("项问题"))
+                        throw new InvalidDataException("体检没有识别出等级与成长不一致。");
+                    fixAll.Invoke(form, new object[] { null, EventArgs.Empty });
+                    if (first.HpMax.Value != 78 || first.SpMax.Value != 150 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[1].Value) != 22 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[3].Value) != 24 ||
+                        Convert.ToInt32(grid.Rows[0].Cells[6].Value) != 20)
+                        throw new InvalidDataException("一键修复没有按原版成长/饰品规则补齐数值。");
+
                     autoBattle.Checked = true;
                     skipEncounters.Checked = true;
                     debugMenu.Checked = true;
@@ -129,6 +223,27 @@ namespace R2Trainer.Tests
                         if (dialog.Controls.Count == 0)
                             throw new InvalidDataException("改动预览弹窗没有正常构建。");
                     }
+
+                    grid.Rows[1].Cells[3].Value = 65534;
+                    grid.Rows[1].Cells[6].Value = 65535;
+                    grid.Rows[1].Cells[12].Value = 4;
+                    MethodInfo applyBest = typeof(MainForm).GetMethod("ApplyBestLoadoutCore", privateInstance);
+                    if (applyBest == null)
+                        throw new MissingMethodException("MainForm", "ApplyBestLoadoutCore");
+                    bool overflowRejected = false;
+                    try
+                    {
+                        applyBest.Invoke(form, new object[] { 1 });
+                    }
+                    catch (TargetInvocationException ex)
+                    {
+                        overflowRejected = ex.InnerException is InvalidOperationException;
+                    }
+                    if (!overflowRejected ||
+                        Convert.ToInt32(grid.Rows[1].Cells[3].Value) != 65534 ||
+                        Convert.ToInt32(grid.Rows[1].Cells[6].Value) != 65535 ||
+                        Convert.ToInt32(grid.Rows[1].Cells[12].Value) != 4)
+                        throw new InvalidDataException("配装溢出失败时不应留下部分界面修改。");
                 }
 
                 if (args.Length == 3)

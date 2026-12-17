@@ -26,6 +26,10 @@ $trainerSources = @(
     (Join-Path $sourceDir 'R2SaveWriter.cs'),
     (Join-Path $sourceDir 'R2GameRules.cs'),
     (Join-Path $sourceDir 'R2BackupHistory.cs'),
+    (Join-Path $sourceDir 'R2Equipment.cs'),
+    (Join-Path $sourceDir 'R2Diagnostics.cs'),
+    (Join-Path $sourceDir 'R2Progress.cs'),
+    (Join-Path $sourceDir 'R2StoryItems.cs'),
     (Join-Path $sourceDir 'R2Trainer.cs')
 )
 $trainerArgs = @(

@@ -53,6 +53,7 @@ function New-SyntheticSave {
     Set-UInt16 $bytes ($valueOffset + 94 * 2) 240
     Set-UInt16 $bytes ($valueOffset + 198 * 2) 7
     Set-UInt16 $bytes ($valueOffset + 95 * 2) 3
+    Set-UInt16 $bytes ($valueOffset + 96 * 2) 150
     Set-UInt16 $bytes ($valueOffset + 97 * 2) 1
     Set-UInt16 $bytes ($valueOffset + 98 * 2) 28
     Set-UInt16 $bytes ($valueOffset + 115 * 2) 15
@@ -112,6 +113,10 @@ try {
         (Join-Path $projectRoot 'src\R2SaveWriter.cs'),
         (Join-Path $projectRoot 'src\R2GameRules.cs'),
         (Join-Path $projectRoot 'src\R2BackupHistory.cs'),
+        (Join-Path $projectRoot 'src\R2Equipment.cs'),
+        (Join-Path $projectRoot 'src\R2Diagnostics.cs'),
+        (Join-Path $projectRoot 'src\R2Progress.cs'),
+        (Join-Path $projectRoot 'src\R2StoryItems.cs'),
         (Join-Path $projectRoot 'src\R2Trainer.cs'),
         (Join-Path $PSScriptRoot 'R2UiSmoke.cs')
     )
@@ -139,6 +144,10 @@ try {
         (Join-Path $projectRoot 'src\R2SaveWriter.cs'),
         (Join-Path $projectRoot 'src\R2GameRules.cs'),
         (Join-Path $projectRoot 'src\R2BackupHistory.cs'),
+        (Join-Path $projectRoot 'src\R2Equipment.cs'),
+        (Join-Path $projectRoot 'src\R2Diagnostics.cs'),
+        (Join-Path $projectRoot 'src\R2Progress.cs'),
+        (Join-Path $projectRoot 'src\R2StoryItems.cs'),
         (Join-Path $PSScriptRoot 'R2FeatureTests.cs')
     )
     & $frameworkCompiler @featureArgs

@@ -26,6 +26,46 @@ namespace R2Trainer
         }
     }
 
+    internal sealed class StartupOptions
+    {
+        public readonly string GameDirectory;
+        public readonly int TabIndex;
+
+        public StartupOptions(string gameDirectory, int tabIndex)
+        {
+            GameDirectory = gameDirectory;
+            TabIndex = tabIndex;
+        }
+    }
+
+    internal static class StartupOptionsParser
+    {
+        public static StartupOptions Parse(string[] args)
+        {
+            string gameDirectory = null;
+            int tabIndex = 0;
+            if (args != null)
+            {
+                for (int i = 1; i < args.Length; i++)
+                {
+                    if (args[i] == "--game" && i + 1 < args.Length)
+                        gameDirectory = args[++i];
+                    else if (args[i] == "--tab=combat")
+                        tabIndex = 2;
+                    else if (args[i] == "--tab=story")
+                        tabIndex = 3;
+                    else if (args[i] == "--tab=checkup")
+                        tabIndex = 4;
+                    else if (args[i] == "--tab=advanced")
+                        tabIndex = 5;
+                    else if (args[i] == "--tab=history")
+                        tabIndex = 6;
+                }
+            }
+            return new StartupOptions(gameDirectory, tabIndex);
+        }
+    }
+
     internal sealed class CharacterFields
     {
         public NumericUpDown Level;
@@ -38,7 +78,14 @@ namespace R2Trainer
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "1.1.0";
+        private const string AppVersion = "1.2.0";
+
+        private sealed class PreparedLoadout
+        {
+            public int CharacterIndex;
+            public int[] Stats;
+            public BestLoadout Loadout;
+        }
 
         private TextBox txtGameDir;
         private ComboBox cmbSave;
@@ -77,9 +124,23 @@ namespace R2Trainer
         private Button btnSaveNote;
         private Button btnSnapshotNow;
         private Button btnRestoreSnapshot;
+        private ComboBox cmbEquipChar;
+        private ComboBox cmbWeapon;
+        private ComboBox cmbArmor;
+        private ComboBox cmbItem;
+        private readonly ComboBox[] storyCombos = new ComboBox[StoryItemCatalog.Fields.Length];
+        private NumericUpDown numReturnWood;
+        private ToolTip storyToolTip;
+        private Label lblStoryStage;
+        private Label lblProgress;
+        private Label lblCheckSummary;
+        private ListView lvIssues;
+        private Button btnFixAll;
         private bool syncingMoney;
         private bool populating;
         private bool updatingBackupSelection;
+        private bool updatingEquipControls;
+        private bool updatingStoryControls;
 
         private SaveFile save;
         private string currentPath;
@@ -185,9 +246,17 @@ namespace R2Trainer
             tabs.TabPages.Add(charactersTab);
             BuildCharacterTab(charactersTab);
 
-            TabPage combatTab = new TabPage("战斗属性");
+            TabPage combatTab = new TabPage("装备与属性");
             tabs.TabPages.Add(combatTab);
             BuildCombatTab(combatTab);
+
+            TabPage storyTab = new TabPage("剧情物品");
+            tabs.TabPages.Add(storyTab);
+            BuildStoryTab(storyTab);
+
+            TabPage checkupTab = new TabPage("体检与进度");
+            tabs.TabPages.Add(checkupTab);
+            BuildCheckupTab(checkupTab);
 
             TabPage advanced = new TabPage("高级变量");
             tabs.TabPages.Add(advanced);
@@ -196,6 +265,7 @@ namespace R2Trainer
             TabPage historyTab = new TabPage("备份与恢复");
             tabs.TabPages.Add(historyTab);
             BuildHistoryTab(historyTab);
+            tabs.SelectedIndexChanged += delegate { RefreshProgressAndCheckup(); };
 
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Fill;
@@ -398,16 +468,16 @@ namespace R2Trainer
             layout.Dock = DockStyle.Fill;
             layout.Padding = new Padding(12);
             layout.ColumnCount = 2;
-            layout.RowCount = 3;
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 135F));
+            layout.RowCount = 4;
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 172F));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             box.Controls.Add(layout);
 
-            string[] labels = { "回复道具 VAR95", "糖果 VAR241", "元气药 VAR243" };
+            string[] labels = { "世色癌 VAR95（+10HP）", "おかし VAR241（回满HP）", "元気の薬 VAR243（回满HP）" };
             NumericUpDown[] fields = new NumericUpDown[3];
             for (int i = 0; i < 3; i++)
             {
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
                 layout.Controls.Add(MakeLabel(labels[i]), 0, i);
                 fields[i] = MakeNumber();
                 layout.Controls.Add(fields[i], 1, i);
@@ -415,6 +485,15 @@ namespace R2Trainer
             numItem1 = fields[0];
             numItem2 = fields[1];
             numItem3 = fields[2];
+
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            Label note = new Label();
+            note.Dock = DockStyle.Fill;
+            note.AutoSize = false;
+            note.Margin = new Padding(3, 2, 3, 2);
+            note.Text = "世色癌：+10HP；おかし：D 章回满HP；元気の薬：Y 章回满HP。";
+            layout.SetColumnSpan(note, 2);
+            layout.Controls.Add(note, 0, 3);
         }
 
         private void BuildQuickBox(GroupBox box)
@@ -651,12 +730,20 @@ namespace R2Trainer
             SetNum(fields.HpMax, state.HpMax);
             SetNum(fields.SpMax, state.SpMax);
             DataGridViewRow row = gridCombat.Rows[index];
-            row.Cells[1].Value = state.Attack;
-            row.Cells[2].Value = state.Evade;
-            row.Cells[3].Value = state.Damage;
-            row.Cells[4].Value = state.Endurance;
-            row.Cells[5].Value = state.Knowledge;
-            row.Cells[6].Value = state.Luck;
+            updatingEquipControls = true;
+            try
+            {
+                row.Cells[1].Value = state.Attack;
+                row.Cells[2].Value = state.Evade;
+                row.Cells[3].Value = state.Damage;
+                row.Cells[4].Value = state.Endurance;
+                row.Cells[5].Value = state.Knowledge;
+                row.Cells[6].Value = state.Luck;
+            }
+            finally
+            {
+                updatingEquipControls = false;
+            }
         }
 
         private void UpdateLevelHelper()
@@ -703,6 +790,7 @@ namespace R2Trainer
                 WriteGrowthState(i, after);
                 SetLevelTargetDefault();
                 UpdateLevelHelper();
+                RefreshProgressAndCheckup();
                 SetState(GameVars.Characters[i].Name + "：已预填升一级到 Lv " + after.Level + "（已扣经验，上限与六维按规则补齐，当前 HP/SP 不变），点击“应用并保存”写入存档。");
             }
             catch (Exception ex)
@@ -724,6 +812,7 @@ namespace R2Trainer
                 WriteGrowthState(i, after);
                 SetLevelTargetDefault();
                 UpdateLevelHelper();
+                RefreshProgressAndCheckup();
                 SetState(GameVars.Characters[i].Name + "：已预填直升 Lv " + after.Level + "（每级成长已补齐，经验清零，当前 HP/SP 不变），点击“应用并保存”写入存档。");
             }
             catch (Exception ex)
@@ -748,6 +837,7 @@ namespace R2Trainer
                 }
                 WriteGrowthState(i, after);
                 UpdateLevelHelper();
+                RefreshProgressAndCheckup();
                 SetState(GameVars.Characters[i].Name + "：已把经验补到 " + after.Exp + "（刚好够升下一级，等级不变），点击“应用并保存”写入存档。");
             }
             catch (Exception ex)
@@ -758,25 +848,27 @@ namespace R2Trainer
 
         private void BuildCombatTab(TabPage page)
         {
-            GroupBox box = new GroupBox();
-            box.Text = "战斗属性 / 装备编号（16 位变量）";
-            box.Dock = DockStyle.Fill;
-            box.Padding = new Padding(10);
-            page.Controls.Add(box);
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(10, 8, 10, 8);
+            root.ColumnCount = 1;
+            root.RowCount = 3;
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 104F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            page.Controls.Add(root);
 
-            TableLayoutPanel layout = new TableLayoutPanel();
-            layout.Dock = DockStyle.Fill;
-            layout.RowCount = 2;
-            layout.ColumnCount = 1;
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            box.Controls.Add(layout);
+            GroupBox equipBox = new GroupBox();
+            equipBox.Text = "按名称配装（选择后自动同步联动数值，仍需“应用并保存”）";
+            equipBox.Dock = DockStyle.Fill;
+            root.Controls.Add(equipBox, 0, 0);
+            BuildEquipBox(equipBox);
 
             Label note = new Label();
-            note.Text = "装备和物品列是游戏内部编号；不知道编号时只改命中、回避、破坏、耐久即可。";
-            note.AutoSize = true;
-            note.Margin = new Padding(3, 8, 3, 3);
-            layout.Controls.Add(note, 0, 0);
+            note.Dock = DockStyle.Fill;
+            note.AutoSize = false;
+            note.Text = "下方表格为原始 16 位数值，可直接编辑。“一键最强配装”为输出向（饰品选破壊のマウス），会用到圣剣/聖鎧等后期装备，可能影响剧情体验；Maria 的チューリップ１需先在“剧情物品”页确认修复标志为 1 才能攻击。";
+            root.Controls.Add(note, 0, 1);
 
             gridCombat = new DataGridView();
             gridCombat.Dock = DockStyle.Fill;
@@ -802,7 +894,377 @@ namespace R2Trainer
             AddCombatColumn("防具", 58, false);
             AddCombatColumn("防御", 58, false);
             AddCombatColumn("道具", 58, false);
-            layout.Controls.Add(gridCombat, 0, 1);
+            gridCombat.CellValueChanged += CombatGrid_CellValueChanged;
+            root.Controls.Add(gridCombat, 0, 2);
+        }
+
+        private void BuildEquipBox(GroupBox box)
+        {
+            TableLayoutPanel layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.Padding = new Padding(8, 4, 8, 4);
+            layout.ColumnCount = 1;
+            layout.RowCount = 2;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            box.Controls.Add(layout);
+
+            FlowLayoutPanel row1 = new FlowLayoutPanel();
+            row1.Dock = DockStyle.Fill;
+            row1.WrapContents = false;
+            row1.Padding = new Padding(0);
+            layout.Controls.Add(row1, 0, 0);
+
+            Label charLabel = MakeLabel("角色");
+            charLabel.Margin = new Padding(3, 7, 3, 3);
+            row1.Controls.Add(charLabel);
+
+            cmbEquipChar = new ComboBox();
+            cmbEquipChar.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbEquipChar.Width = 96;
+            cmbEquipChar.Margin = new Padding(3, 4, 10, 3);
+            for (int i = 0; i < GameVars.Characters.Length; i++)
+                cmbEquipChar.Items.Add(GameVars.Characters[i].Name);
+            cmbEquipChar.SelectedIndexChanged += EquipChar_Changed;
+            row1.Controls.Add(cmbEquipChar);
+
+            Label weaponLabel = MakeLabel("武器");
+            weaponLabel.Margin = new Padding(3, 7, 3, 3);
+            row1.Controls.Add(weaponLabel);
+
+            cmbWeapon = new ComboBox();
+            cmbWeapon.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbWeapon.Width = 252;
+            cmbWeapon.DropDownWidth = 390;
+            cmbWeapon.Margin = new Padding(3, 4, 10, 3);
+            cmbWeapon.SelectedIndexChanged += EquipWeapon_Changed;
+            row1.Controls.Add(cmbWeapon);
+
+            Label armorLabel = MakeLabel("防具");
+            armorLabel.Margin = new Padding(3, 7, 3, 3);
+            row1.Controls.Add(armorLabel);
+
+            cmbArmor = new ComboBox();
+            cmbArmor.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbArmor.Width = 196;
+            cmbArmor.DropDownWidth = 360;
+            cmbArmor.Margin = new Padding(3, 4, 3, 3);
+            cmbArmor.SelectedIndexChanged += EquipArmor_Changed;
+            row1.Controls.Add(cmbArmor);
+
+            FlowLayoutPanel row2 = new FlowLayoutPanel();
+            row2.Dock = DockStyle.Fill;
+            row2.WrapContents = false;
+            row2.Padding = new Padding(0);
+            layout.Controls.Add(row2, 0, 1);
+
+            Label itemLabel = MakeLabel("饰品");
+            itemLabel.Margin = new Padding(3, 7, 3, 3);
+            row2.Controls.Add(itemLabel);
+
+            cmbItem = new ComboBox();
+            cmbItem.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbItem.Width = 252;
+            cmbItem.DropDownWidth = 340;
+            cmbItem.Margin = new Padding(3, 4, 10, 3);
+            cmbItem.SelectedIndexChanged += EquipItem_Changed;
+            row2.Controls.Add(cmbItem);
+
+            Button bestOne = MakeActionButton("当前角色最强配装");
+            bestOne.Width = 142;
+            bestOne.Height = 27;
+            bestOne.Margin = new Padding(3, 2, 8, 2);
+            bestOne.Click += BestLoadoutOne_Click;
+            row2.Controls.Add(bestOne);
+
+            Button bestAll = MakeActionButton("全员最强配装");
+            bestAll.Width = 118;
+            bestAll.Height = 27;
+            bestAll.Margin = new Padding(3, 2, 3, 2);
+            bestAll.Click += BestLoadoutAll_Click;
+            row2.Controls.Add(bestAll);
+        }
+
+        private void EquipChar_Changed(object sender, EventArgs e)
+        {
+            if (populating || updatingEquipControls)
+                return;
+            PopulateEquipControls();
+        }
+
+        private void EquipWeapon_Changed(object sender, EventArgs e)
+        {
+            if (populating || updatingEquipControls)
+                return;
+            int index = cmbEquipChar.SelectedIndex;
+            EquipmentChoice choice = cmbWeapon.SelectedItem as EquipmentChoice;
+            if (index < 0 || choice == null)
+                return;
+            WeaponDef weapon = EquipmentCatalog.FindWeapon(index, choice.Id);
+            if (weapon == null)
+                return;
+            try
+            {
+                updatingEquipControls = true;
+                try
+                {
+                    DataGridViewRow row = gridCombat.Rows[index];
+                    row.Cells[7].Value = weapon.Id;
+                    row.Cells[8].Value = weapon.Damage;
+                    row.Cells[9].Value = weapon.Stamina;
+                }
+                finally
+                {
+                    updatingEquipControls = false;
+                }
+                UpdateLevelHelper();
+                RefreshProgressAndCheckup();
+                SetState(GameVars.Characters[index].Name + "：已选武器 " + weapon.Name + "（联动值已同步到界面），点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "装备选择失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void EquipArmor_Changed(object sender, EventArgs e)
+        {
+            if (populating || updatingEquipControls)
+                return;
+            int index = cmbEquipChar.SelectedIndex;
+            EquipmentChoice choice = cmbArmor.SelectedItem as EquipmentChoice;
+            if (index < 0 || choice == null)
+                return;
+            ArmorDef armor = EquipmentCatalog.FindArmor(index, choice.Id);
+            if (armor == null)
+                return;
+            try
+            {
+                updatingEquipControls = true;
+                try
+                {
+                    DataGridViewRow row = gridCombat.Rows[index];
+                    row.Cells[10].Value = armor.Id;
+                    row.Cells[11].Value = armor.Defense;
+                }
+                finally
+                {
+                    updatingEquipControls = false;
+                }
+                UpdateLevelHelper();
+                RefreshProgressAndCheckup();
+                SetState(GameVars.Characters[index].Name + "：已选防具 " + armor.Name + "（防御已同步到界面），点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "装备选择失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void EquipItem_Changed(object sender, EventArgs e)
+        {
+            if (populating || updatingEquipControls)
+                return;
+            int index = cmbEquipChar.SelectedIndex;
+            EquipmentChoice choice = cmbItem.SelectedItem as EquipmentChoice;
+            if (index < 0 || choice == null)
+                return;
+            try
+            {
+                DataGridViewRow row = gridCombat.Rows[index];
+                int oldId = GridInt(row, 12);
+                if (oldId == choice.Id)
+                    return;
+                ItemDef oldItem = EquipmentCatalog.FindItem(oldId);
+                ItemDef newItem = EquipmentCatalog.FindItem(choice.Id);
+                if (newItem == null)
+                    return;
+                long[] stats = new long[EquipmentCatalog.StatCount];
+                for (int s = 0; s < stats.Length; s++)
+                    stats[s] = GridInt(row, s + 1);
+                EquipmentCatalog.ApplyItemBonusDelta(stats, oldItem, newItem);
+                for (int s = 0; s < stats.Length; s++)
+                {
+                    if (stats[s] < 0 || stats[s] > GrowthRules.MaxStat)
+                        throw new InvalidOperationException("饰品调整后的六维超出 0–65535 范围。");
+                }
+                updatingEquipControls = true;
+                try
+                {
+                    for (int s = 0; s < stats.Length; s++)
+                        row.Cells[s + 1].Value = (int)stats[s];
+                    row.Cells[12].Value = newItem.Id;
+                }
+                finally
+                {
+                    updatingEquipControls = false;
+                }
+                UpdateLevelHelper();
+                RefreshProgressAndCheckup();
+                SetState(GameVars.Characters[index].Name + "：已选饰品 " + newItem.Name + "（六维已按原版 ±2 规则调整），点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                PopulateEquipControls();
+                MessageBox.Show(this, ex.Message, "饰品调整失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void BestLoadoutOne_Click(object sender, EventArgs e)
+        {
+            int index = cmbEquipChar.SelectedIndex;
+            if (index < 0)
+                return;
+            try
+            {
+                updatingEquipControls = true;
+                try
+                {
+                    ApplyBestLoadoutCore(index);
+                }
+                finally
+                {
+                    updatingEquipControls = false;
+                }
+                PopulateEquipControls();
+                UpdateLevelHelper();
+                RefreshProgressAndCheckup();
+                string extra = index == 2 ? "（Maria 需在“剧情物品”页确认チューリップ修复标志为 1）" : String.Empty;
+                SetState(GameVars.Characters[index].Name + "：已预填最强配装（输出向，含后期装备）" + extra + "，点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                PopulateEquipControls();
+                MessageBox.Show(this, ex.Message, "配装失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void BestLoadoutAll_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                updatingEquipControls = true;
+                try
+                {
+                    List<PreparedLoadout> prepared = new List<PreparedLoadout>();
+                    for (int i = 0; i < GameVars.Characters.Length; i++)
+                        prepared.Add(PrepareBestLoadout(i));
+                    for (int i = 0; i < prepared.Count; i++)
+                        WritePreparedLoadout(prepared[i]);
+                }
+                finally
+                {
+                    updatingEquipControls = false;
+                }
+                PopulateEquipControls();
+                UpdateLevelHelper();
+                RefreshProgressAndCheckup();
+                SetState("已为全员预填最强配装（输出向，含圣剣/聖鎧等后期装备）。Maria 需确认“剧情物品”页的チューリップ修复标志为 1；点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                PopulateEquipControls();
+                MessageBox.Show(this, ex.Message, "配装失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void ApplyBestLoadoutCore(int index)
+        {
+            WritePreparedLoadout(PrepareBestLoadout(index));
+        }
+
+        private PreparedLoadout PrepareBestLoadout(int index)
+        {
+            DataGridViewRow row = gridCombat.Rows[index];
+            BestLoadout best = EquipmentCatalog.GetBestLoadout(index);
+            int oldItemId = GridInt(row, 12);
+            ItemDef oldItem = EquipmentCatalog.FindItem(oldItemId);
+            ItemDef newItem = EquipmentCatalog.FindItem(best.ItemId);
+            long[] stats = new long[EquipmentCatalog.StatCount];
+            for (int s = 0; s < stats.Length; s++)
+                stats[s] = GridInt(row, s + 1);
+            EquipmentCatalog.ApplyItemBonusDelta(stats, oldItem, newItem);
+            for (int s = 0; s < stats.Length; s++)
+            {
+                if (stats[s] < 0 || stats[s] > GrowthRules.MaxStat)
+                    throw new InvalidOperationException("配装调整后的六维超出 0–65535 范围。");
+            }
+            int[] finalStats = new int[EquipmentCatalog.StatCount];
+            for (int s = 0; s < finalStats.Length; s++)
+                finalStats[s] = (int)stats[s];
+            return new PreparedLoadout
+            {
+                CharacterIndex = index,
+                Stats = finalStats,
+                Loadout = best
+            };
+        }
+
+        private void WritePreparedLoadout(PreparedLoadout prepared)
+        {
+            DataGridViewRow row = gridCombat.Rows[prepared.CharacterIndex];
+            for (int s = 0; s < prepared.Stats.Length; s++)
+                row.Cells[s + 1].Value = prepared.Stats[s];
+            BestLoadout best = prepared.Loadout;
+            row.Cells[7].Value = best.WeaponId;
+            row.Cells[8].Value = best.WeaponDamage;
+            row.Cells[9].Value = best.Stamina;
+            row.Cells[10].Value = best.ArmorId;
+            row.Cells[11].Value = best.Defense;
+            row.Cells[12].Value = best.ItemId;
+        }
+
+        private void PopulateEquipControls()
+        {
+            if (cmbEquipChar == null || gridCombat == null || gridCombat.Rows.Count == 0)
+                return;
+            int index = cmbEquipChar.SelectedIndex;
+            if (index < 0 || index >= gridCombat.Rows.Count)
+                return;
+            updatingEquipControls = true;
+            try
+            {
+                DataGridViewRow row = gridCombat.Rows[index];
+                SetEquipCombo(cmbWeapon, EquipmentCatalog.GetWeaponChoices(index), GridInt(row, 7));
+                SetEquipCombo(cmbArmor, EquipmentCatalog.GetArmorChoices(index), GridInt(row, 10));
+                SetEquipCombo(cmbItem, EquipmentCatalog.GetItemChoices(), GridInt(row, 12));
+            }
+            catch
+            {
+            }
+            finally
+            {
+                updatingEquipControls = false;
+            }
+        }
+
+        private void SetEquipCombo(ComboBox combo, EquipmentChoice[] choices, int currentId)
+        {
+            if (combo == null)
+                return;
+            combo.Items.Clear();
+            EquipmentChoice selected = null;
+            for (int i = 0; i < choices.Length; i++)
+            {
+                combo.Items.Add(choices[i]);
+                if (choices[i].Id == currentId)
+                    selected = choices[i];
+            }
+            if (selected == null)
+            {
+                selected = new EquipmentChoice(currentId, "未知编号 " + currentId + "（保持原值）");
+                combo.Items.Add(selected);
+            }
+            combo.SelectedItem = selected;
+        }
+
+        private void CombatGrid_CellValueChanged(object sender, DataGridViewCellEventArgs e)
+        {
+            if (populating || updatingEquipControls || e.RowIndex < 0 || e.ColumnIndex < 1)
+                return;
+            PopulateEquipControls();
+            UpdateLevelHelper();
+            RefreshProgressAndCheckup();
         }
 
         private void AddCombatColumn(string header, int width, bool readOnly)
@@ -813,6 +1275,427 @@ namespace R2Trainer
             column.ReadOnly = readOnly;
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
             gridCombat.Columns.Add(column);
+        }
+
+        private void BuildStoryTab(TabPage page)
+        {
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(10, 8, 10, 8);
+            root.ColumnCount = 2;
+            root.RowCount = 9;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 24F));
+            for (int r = 0; r < 7; r++)
+                root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+            page.Controls.Add(root);
+
+            Label warning = new Label();
+            warning.Dock = DockStyle.Fill;
+            warning.AutoSize = false;
+            warning.Margin = new Padding(3, 0, 3, 4);
+            warning.Text = "注意：部分变量是分章节复用的剧情标志（标注“R 章”的只对 Stage 2/4 有效；B/D/Y 等章节中同名变量含义不同）。这里只开放已核实的取值，改错可能让事件卡住，建议先创建快照。";
+            root.SetColumnSpan(warning, 2);
+            root.Controls.Add(warning, 0, 0);
+
+            lblStoryStage = new Label();
+            lblStoryStage.Dock = DockStyle.Fill;
+            lblStoryStage.AutoSize = false;
+            lblStoryStage.TextAlign = ContentAlignment.MiddleLeft;
+            lblStoryStage.Font = new Font(Font, FontStyle.Bold);
+            lblStoryStage.Text = "";
+            root.SetColumnSpan(lblStoryStage, 2);
+            root.Controls.Add(lblStoryStage, 0, 1);
+
+            storyToolTip = new ToolTip();
+            ToolTip tip = storyToolTip;
+            tip.AutoPopDelay = 12000;
+            for (int i = 0; i < StoryItemCatalog.Fields.Length; i++)
+            {
+                StoryFieldDef field = StoryItemCatalog.Fields[i];
+                int row = 2 + (i % 7);
+                int col = i / 7;
+                FlowLayoutPanel cell = new FlowLayoutPanel();
+                cell.Dock = DockStyle.Fill;
+                cell.WrapContents = false;
+                cell.Padding = new Padding(0);
+                root.Controls.Add(cell, col, row);
+
+                Label label = new Label();
+                label.Text = field.Title;
+                label.AutoSize = false;
+                label.Width = 164;
+                label.Height = 24;
+                label.TextAlign = ContentAlignment.MiddleLeft;
+                label.Margin = new Padding(3, 4, 3, 3);
+                cell.Controls.Add(label);
+
+                if (field.IsNumeric)
+                {
+                    numReturnWood = MakeNumber();
+                    numReturnWood.Maximum = field.NumericMax;
+                    numReturnWood.Width = 80;
+                    numReturnWood.Margin = new Padding(3, 4, 3, 3);
+                    numReturnWood.ValueChanged += StoryControl_Changed;
+                    cell.Controls.Add(numReturnWood);
+                    tip.SetToolTip(numReturnWood, field.Explanation + "\r\n" + field.ScopeDetail);
+                }
+                else
+                {
+                    ComboBox combo = new ComboBox();
+                    combo.DropDownStyle = ComboBoxStyle.DropDownList;
+                    combo.Width = 166;
+                    combo.DropDownWidth = 260;
+                    combo.Margin = new Padding(3, 4, 3, 3);
+                    combo.SelectedIndexChanged += StoryControl_Changed;
+                    cell.Controls.Add(combo);
+                    storyCombos[i] = combo;
+                    tip.SetToolTip(combo, field.Explanation + "\r\n" + field.ScopeDetail + (field.IsRisky ? "\r\n注意：分章节复用，改错可能卡事件。" : ""));
+                }
+            }
+        }
+
+        private void BuildCheckupTab(TabPage page)
+        {
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(10, 8, 10, 8);
+            root.ColumnCount = 1;
+            root.RowCount = 2;
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 124F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            page.Controls.Add(root);
+
+            GroupBox progressBox = new GroupBox();
+            progressBox.Text = "进度概览（只读）";
+            progressBox.Dock = DockStyle.Fill;
+            root.Controls.Add(progressBox, 0, 0);
+
+            lblProgress = new Label();
+            lblProgress.Dock = DockStyle.Fill;
+            lblProgress.AutoSize = false;
+            lblProgress.Padding = new Padding(10, 4, 10, 2);
+            lblProgress.Text = "";
+            progressBox.Controls.Add(lblProgress);
+
+            GroupBox checkBox = new GroupBox();
+            checkBox.Text = "存档体检（基于原版成长/装备表，检查当前界面值）";
+            checkBox.Dock = DockStyle.Fill;
+            root.Controls.Add(checkBox, 0, 1);
+
+            TableLayoutPanel layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.Padding = new Padding(8, 4, 8, 6);
+            layout.ColumnCount = 1;
+            layout.RowCount = 3;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            checkBox.Controls.Add(layout);
+
+            lblCheckSummary = new Label();
+            lblCheckSummary.Dock = DockStyle.Fill;
+            lblCheckSummary.AutoSize = false;
+            lblCheckSummary.TextAlign = ContentAlignment.MiddleLeft;
+            lblCheckSummary.Text = "";
+            layout.Controls.Add(lblCheckSummary, 0, 0);
+
+            lvIssues = new ListView();
+            lvIssues.Dock = DockStyle.Fill;
+            lvIssues.View = View.Details;
+            lvIssues.FullRowSelect = true;
+            lvIssues.GridLines = true;
+            lvIssues.HideSelection = false;
+            lvIssues.MultiSelect = false;
+            lvIssues.Columns.Add("角色 · 项目", 330);
+            lvIssues.Columns.Add("当前值", 80);
+            lvIssues.Columns.Add("建议值", 100);
+            lvIssues.Columns.Add("处理", 84);
+            lvIssues.Resize += delegate { ResizeIssueColumns(); };
+            layout.Controls.Add(lvIssues, 0, 1);
+
+            FlowLayoutPanel actions = new FlowLayoutPanel();
+            actions.Dock = DockStyle.Fill;
+            actions.WrapContents = false;
+            actions.Padding = new Padding(0, 4, 0, 0);
+            layout.Controls.Add(actions, 0, 2);
+
+            Button run = MakeActionButton("重新体检");
+            run.Width = 100;
+            run.Height = 27;
+            run.Margin = new Padding(3, 2, 8, 2);
+            run.Click += delegate
+            {
+                RefreshProgressAndCheckup();
+                SetState("已按当前界面值重新体检。");
+            };
+            actions.Controls.Add(run);
+
+            btnFixAll = MakeActionButton("一键修复可修复项");
+            btnFixAll.Width = 148;
+            btnFixAll.Height = 27;
+            btnFixAll.Margin = new Padding(3, 2, 8, 2);
+            btnFixAll.Click += FixAll_Click;
+            actions.Controls.Add(btnFixAll);
+
+            Label note = MakeLabel("仅预填界面待保存值；不改经验/剧情，未知编号需手动处理。");
+            note.Margin = new Padding(3, 8, 3, 3);
+            actions.Controls.Add(note);
+        }
+
+        private void ResizeIssueColumns()
+        {
+            if (lvIssues == null || lvIssues.Columns.Count < 4)
+                return;
+            int other = lvIssues.Columns[1].Width + lvIssues.Columns[2].Width + lvIssues.Columns[3].Width
+                + SystemInformation.VerticalScrollBarWidth + 8;
+            int width = lvIssues.ClientSize.Width - other;
+            if (width < 220)
+                width = 220;
+            lvIssues.Columns[0].Width = width;
+        }
+
+        private void PopulateStoryControls()
+        {
+            if (save == null)
+                return;
+            updatingStoryControls = true;
+            try
+            {
+                for (int i = 0; i < StoryItemCatalog.Fields.Length; i++)
+                {
+                    StoryFieldDef field = StoryItemCatalog.Fields[i];
+                    int value = save.Get(field.VarIndex);
+                    if (field.IsNumeric)
+                    {
+                        if (numReturnWood != null)
+                            SetNum(numReturnWood, value);
+                    }
+                    else
+                    {
+                        ComboBox combo = storyCombos[i];
+                        if (combo == null)
+                            continue;
+                        combo.Items.Clear();
+                        StoryEnumOption selected = null;
+                        for (int j = 0; j < field.Options.Length; j++)
+                        {
+                            combo.Items.Add(field.Options[j]);
+                            if (field.Options[j].Value == value)
+                                selected = field.Options[j];
+                        }
+                        if (selected == null)
+                        {
+                            selected = new StoryEnumOption(value, "未识别值（保持原值）");
+                            combo.Items.Add(selected);
+                        }
+                        combo.SelectedItem = selected;
+                    }
+                }
+            }
+            finally
+            {
+                updatingStoryControls = false;
+            }
+        }
+
+        private void StoryControl_Changed(object sender, EventArgs e)
+        {
+            if (populating || updatingStoryControls)
+                return;
+            RefreshProgressAndCheckup();
+        }
+
+        private int GetStoryValue(int varIndex)
+        {
+            int index = StoryItemCatalog.IndexOfVar(varIndex);
+            if (index < 0)
+                return 0;
+            StoryFieldDef field = StoryItemCatalog.Fields[index];
+            if (field.IsNumeric)
+                return numReturnWood != null ? (int)numReturnWood.Value : 0;
+            ComboBox combo = storyCombos[index];
+            if (combo == null)
+                return 0;
+            StoryEnumOption option = combo.SelectedItem as StoryEnumOption;
+            return option != null ? option.Value : 0;
+        }
+
+        private CharacterFullState ReadFullState(int index)
+        {
+            CharacterFields fields = characters[index];
+            DataGridViewRow row = gridCombat.Rows[index];
+            CharacterFullState state = new CharacterFullState();
+            state.Hp = (int)fields.Hp.Value;
+            state.HpMax = (int)fields.HpMax.Value;
+            state.Sp = (int)fields.Sp.Value;
+            state.SpMax = (int)fields.SpMax.Value;
+            state.Level = (int)fields.Level.Value;
+            state.Exp = (int)fields.Exp.Value;
+            state.Attack = GridInt(row, 1);
+            state.Evade = GridInt(row, 2);
+            state.Damage = GridInt(row, 3);
+            state.Endurance = GridInt(row, 4);
+            state.Knowledge = GridInt(row, 5);
+            state.Luck = GridInt(row, 6);
+            state.Weapon = GridInt(row, 7);
+            state.WeaponDamage = GridInt(row, 8);
+            state.Stamina = GridInt(row, 9);
+            state.Armor = GridInt(row, 10);
+            state.Defense = GridInt(row, 11);
+            state.Item = GridInt(row, 12);
+            return state;
+        }
+
+        private void WriteRepairedState(int index, CharacterFullState state)
+        {
+            CharacterFields fields = characters[index];
+            SetNum(fields.Hp, state.Hp);
+            SetNum(fields.HpMax, state.HpMax);
+            SetNum(fields.Sp, state.Sp);
+            SetNum(fields.SpMax, state.SpMax);
+            DataGridViewRow row = gridCombat.Rows[index];
+            updatingEquipControls = true;
+            try
+            {
+                row.Cells[1].Value = state.Attack;
+                row.Cells[2].Value = state.Evade;
+                row.Cells[3].Value = state.Damage;
+                row.Cells[4].Value = state.Endurance;
+                row.Cells[5].Value = state.Knowledge;
+                row.Cells[6].Value = state.Luck;
+                row.Cells[8].Value = state.WeaponDamage;
+                row.Cells[9].Value = state.Stamina;
+                row.Cells[11].Value = state.Defense;
+            }
+            finally
+            {
+                updatingEquipControls = false;
+            }
+        }
+
+        private void RefreshProgressAndCheckup()
+        {
+            if (save == null)
+                return;
+            ProgressInfo info;
+            try
+            {
+                SaveFile snapshot = save.Clone();
+                ApplyUiTo(snapshot);
+                info = SaveProgress.Describe(snapshot);
+            }
+            catch
+            {
+                info = SaveProgress.Describe(save);
+            }
+            if (lblProgress != null)
+                lblProgress.Text = info.ToDisplayText();
+            if (lblStoryStage != null)
+                lblStoryStage.Text = info.ToStageHint();
+            if (lvIssues == null || lblCheckSummary == null || btnFixAll == null)
+                return;
+
+            bool robotRepaired = true;
+            int repairIndex = StoryItemCatalog.IndexOfVar(GameVars.TienRepair);
+            if (repairIndex >= 0 && repairIndex < storyCombos.Length && storyCombos[repairIndex] != null)
+            {
+                StoryEnumOption option = storyCombos[repairIndex].SelectedItem as StoryEnumOption;
+                robotRepaired = option != null && option.Value == 1;
+            }
+
+            lvIssues.BeginUpdate();
+            lvIssues.Items.Clear();
+            int fixable = 0;
+            int manual = 0;
+            try
+            {
+                for (int i = 0; i < GameVars.Characters.Length; i++)
+                {
+                    CharacterFullState state = ReadFullState(i);
+                    List<CheckIssue> issues = CharacterDiagnostics.Evaluate(i, state, robotRepaired);
+                    for (int j = 0; j < issues.Count; j++)
+                    {
+                        CheckIssue issue = issues[j];
+                        ListViewItem item = new ListViewItem(issue.DisplayField);
+                        item.SubItems.Add(issue.Current);
+                        item.SubItems.Add(issue.Expected);
+                        item.SubItems.Add(issue.AutoFixable ? "自动修复" : "需手动");
+                        if (!issue.AutoFixable)
+                            item.ForeColor = Color.Firebrick;
+                        lvIssues.Items.Add(item);
+                        if (issue.AutoFixable)
+                            fixable++;
+                        else
+                            manual++;
+                    }
+                }
+                if (fixable + manual == 0)
+                    lblCheckSummary.Text = "未发现明显的数据不一致。";
+                else
+                    lblCheckSummary.Text = String.Format("发现 {0} 项问题：{1} 项可自动修复，{2} 项需手动确认。", fixable + manual, fixable, manual);
+                btnFixAll.Enabled = fixable > 0;
+            }
+            catch (Exception ex)
+            {
+                lblCheckSummary.Text = "体检无法完成：" + ex.Message;
+                btnFixAll.Enabled = false;
+            }
+            finally
+            {
+                lvIssues.EndUpdate();
+            }
+        }
+
+        private void FixAll_Click(object sender, EventArgs e)
+        {
+            if (save == null || gridCombat == null)
+                return;
+            int changed = 0;
+            populating = true;
+            updatingEquipControls = true;
+            try
+            {
+                CharacterFullState[] repaired = new CharacterFullState[GameVars.Characters.Length];
+                int[] differences = new int[GameVars.Characters.Length];
+                for (int i = 0; i < GameVars.Characters.Length; i++)
+                {
+                    CharacterFullState before = ReadFullState(i);
+                    CharacterFullState after = before.Clone();
+                    CharacterDiagnostics.Repair(i, after);
+                    repaired[i] = after;
+                    differences[i] = CharacterDiagnostics.CountDifferences(before, after);
+                }
+                for (int i = 0; i < GameVars.Characters.Length; i++)
+                {
+                    if (differences[i] > 0)
+                    {
+                        WriteRepairedState(i, repaired[i]);
+                        changed += differences[i];
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "修复失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            finally
+            {
+                populating = false;
+                updatingEquipControls = false;
+            }
+            PopulateEquipControls();
+            UpdateLevelHelper();
+            RefreshProgressAndCheckup();
+            if (changed == 0)
+            {
+                MessageBox.Show(this, "没有可自动修复的项目（或当前体检无法完成）。", "无需修复", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            SetState("体检修复：已预填 " + changed + " 项修正（仅界面待保存值），请检查后点击“应用并保存”写入存档。");
         }
 
         private void BuildAdvancedTab(TabPage page)
@@ -1229,6 +2112,8 @@ namespace R2Trainer
                 PopulateCombatGrid();
                 if (cmbLevelChar.SelectedIndex < 0)
                     cmbLevelChar.SelectedIndex = 0;
+                if (cmbEquipChar.SelectedIndex < 0)
+                    cmbEquipChar.SelectedIndex = 0;
             }
             finally
             {
@@ -1237,6 +2122,9 @@ namespace R2Trainer
             }
             SetLevelTargetDefault();
             UpdateLevelHelper();
+            PopulateEquipControls();
+            PopulateStoryControls();
+            RefreshProgressAndCheckup();
         }
 
         private void PopulateCombatGrid()
@@ -1418,6 +2306,25 @@ namespace R2Trainer
                 return;
             }
 
+            List<string> riskyNames = new List<string>();
+            for (int i = 0; i < changes.Count; i++)
+            {
+                if (StoryItemCatalog.IsRiskyVar(changes[i].Index))
+                    riskyNames.Add(changes[i].Name);
+            }
+            if (riskyNames.Count > 0)
+            {
+                DialogResult storyAnswer = MessageBox.Show(this,
+                    "本次改动包含分章节复用的剧情物品/事件变量：\r\n" + String.Join("、", riskyNames.ToArray()) +
+                    "\r\n\r\n这些变量在其他章节可能代表不同事件，改错可能导致事件卡住。\r\n请确认当前章节与取值正确后再继续。",
+                    "剧情变量警告",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (storyAnswer != DialogResult.Yes)
+                    return;
+            }
+
             using (ChangePreviewDialog preview = new ChangePreviewDialog(currentPath, changes))
             {
                 if (preview.ShowDialog(this) != DialogResult.OK)
@@ -1451,6 +2358,11 @@ namespace R2Trainer
             target.Set(GameVars.AutoBattle, chkAutoBattle.Checked ? 1 : 0);
             target.Set(GameVars.SkipEncounters, chkSkipEncounters.Checked ? 1 : 0);
             target.Set(GameVars.DebugMenu, chkDebugMenu.Checked ? 1 : 0);
+            for (int i = 0; i < StoryItemCatalog.Fields.Length; i++)
+            {
+                StoryFieldDef field = StoryItemCatalog.Fields[i];
+                target.Set(field.VarIndex, GetStoryValue(field.VarIndex));
+            }
 
             for (int i = 0; i < GameVars.Characters.Length; i++)
             {
@@ -1766,6 +2678,16 @@ namespace R2Trainer
             lblSaveState.Text = text;
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && storyToolTip != null)
+            {
+                storyToolTip.Dispose();
+                storyToolTip = null;
+            }
+            base.Dispose(disposing);
+        }
+
         private void SetNum(NumericUpDown number, int value)
         {
             if (value < number.Minimum)
@@ -1913,18 +2835,8 @@ namespace R2Trainer
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             MainForm form = new MainForm();
-            string[] args = Environment.GetCommandLineArgs();
-            for (int i = 1; i < args.Length; i++)
-            {
-                if (args[i] == "--game" && i + 1 < args.Length)
-                    form.ConfigureStartup(args[++i], 0);
-                else if (args[i] == "--tab=combat")
-                    form.ConfigureStartup(null, 2);
-                else if (args[i] == "--tab=advanced")
-                    form.ConfigureStartup(null, 3);
-                else if (args[i] == "--tab=history")
-                    form.ConfigureStartup(null, 4);
-            }
+            StartupOptions options = StartupOptionsParser.Parse(Environment.GetCommandLineArgs());
+            form.ConfigureStartup(options.GameDirectory, options.TabIndex);
             Application.Run(form);
         }
     }
