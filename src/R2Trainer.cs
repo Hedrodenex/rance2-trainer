@@ -38,7 +38,7 @@ namespace R2Trainer
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "1.0.0";
+        private const string AppVersion = "1.1.0";
 
         private TextBox txtGameDir;
         private ComboBox cmbSave;
@@ -64,6 +64,22 @@ namespace R2Trainer
         private ListBox lstFindResults;
         private DataGridView gridVars;
         private DataGridView gridCombat;
+
+        private CheckBox chkMoneySync;
+        private CheckBox chkAutoBattle;
+        private CheckBox chkSkipEncounters;
+        private CheckBox chkDebugMenu;
+        private ComboBox cmbLevelChar;
+        private NumericUpDown numLevelTarget;
+        private Label lblLevelSummary;
+        private ListView lvBackups;
+        private TextBox txtBackupNote;
+        private Button btnSaveNote;
+        private Button btnSnapshotNow;
+        private Button btnRestoreSnapshot;
+        private bool syncingMoney;
+        private bool populating;
+        private bool updatingBackupSelection;
 
         private SaveFile save;
         private string currentPath;
@@ -177,13 +193,17 @@ namespace R2Trainer
             tabs.TabPages.Add(advanced);
             BuildAdvancedTab(advanced);
 
+            TabPage historyTab = new TabPage("备份与恢复");
+            tabs.TabPages.Add(historyTab);
+            BuildHistoryTab(historyTab);
+
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Fill;
             bottom.Padding = new Padding(10, 8, 10, 8);
             shell.Controls.Add(bottom, 0, 2);
 
             Label warning = new Label();
-            warning.Text = "写入前请关闭游戏；程序会自动备份当前存档。";
+            warning.Text = "写入前请关闭游戏；程序会自动生成 .bak 与历史快照。";
             warning.AutoSize = true;
             warning.Location = new Point(10, 18);
             bottom.Controls.Add(warning);
@@ -218,11 +238,12 @@ namespace R2Trainer
             root.Dock = DockStyle.Fill;
             root.Padding = new Padding(12);
             root.ColumnCount = 2;
-            root.RowCount = 2;
+            root.RowCount = 3;
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 180F));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 130F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             page.Controls.Add(root);
 
             GroupBox moneyBox = new GroupBox();
@@ -243,28 +264,132 @@ namespace R2Trainer
             root.SetColumnSpan(quickBox, 2);
             root.Controls.Add(quickBox, 0, 1);
             BuildQuickBox(quickBox);
+
+            GroupBox comfortBox = new GroupBox();
+            comfortBox.Text = "省时开关（原版隐藏设置）";
+            comfortBox.Dock = DockStyle.Fill;
+            root.SetColumnSpan(comfortBox, 2);
+            root.Controls.Add(comfortBox, 0, 2);
+            BuildComfortBox(comfortBox);
+        }
+
+        private void BuildComfortBox(GroupBox box)
+        {
+            TableLayoutPanel layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.Padding = new Padding(10, 6, 10, 4);
+            layout.ColumnCount = 1;
+            layout.RowCount = 2;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            box.Controls.Add(layout);
+
+            FlowLayoutPanel row = new FlowLayoutPanel();
+            row.Dock = DockStyle.Fill;
+            row.WrapContents = false;
+            row.Padding = new Padding(0);
+            layout.Controls.Add(row, 0, 0);
+
+            chkAutoBattle = new CheckBox();
+            chkAutoBattle.Text = "自动战斗";
+            chkAutoBattle.AutoSize = true;
+            chkAutoBattle.Margin = new Padding(3, 6, 18, 3);
+            row.Controls.Add(chkAutoBattle);
+
+            chkSkipEncounters = new CheckBox();
+            chkSkipEncounters.Text = "关闭随机杂兵战";
+            chkSkipEncounters.AutoSize = true;
+            chkSkipEncounters.Margin = new Padding(3, 6, 18, 3);
+            row.Controls.Add(chkSkipEncounters);
+
+            chkDebugMenu = new CheckBox();
+            chkDebugMenu.Text = "显示原版调试菜单";
+            chkDebugMenu.AutoSize = true;
+            chkDebugMenu.Margin = new Padding(3, 6, 18, 3);
+            row.Controls.Add(chkDebugMenu);
+
+            Button all = MakeActionButton("一键开启省时模式");
+            all.Width = 150;
+            all.Height = 28;
+            all.Margin = new Padding(3, 2, 3, 2);
+            all.Click += delegate
+            {
+                chkAutoBattle.Checked = true;
+                chkSkipEncounters.Checked = true;
+                chkDebugMenu.Checked = true;
+                SetState("已勾选全部省时开关，点击“应用并保存”写入存档。");
+            };
+            row.Controls.Add(all);
+
+            Label note = new Label();
+            note.Dock = DockStyle.Fill;
+            note.AutoSize = false;
+            note.Text = "对应 VAR195 / VAR196 / VAR187：自动战斗；迷宫移动不再触发随机杂兵战（主动“寻找怪物”仍可战斗）；营地/设置出现原版「デバッグ」与「雑魚処理」项，可在游戏内改回。";
+            layout.Controls.Add(note, 0, 1);
         }
 
         private void BuildMoneyBox(GroupBox box)
         {
             TableLayoutPanel layout = new TableLayoutPanel();
             layout.Dock = DockStyle.Fill;
-            layout.Padding = new Padding(12);
+            layout.Padding = new Padding(10, 6, 10, 4);
             layout.ColumnCount = 2;
-            layout.RowCount = 2;
+            layout.RowCount = 4;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115F));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             box.Controls.Add(layout);
 
-            layout.Controls.Add(MakeLabel("金钱 VAR94"), 0, 0);
+            layout.Controls.Add(MakeLabel("钱包 A · VAR94"), 0, 0);
             numMoney = MakeNumber();
+            numMoney.Margin = new Padding(3, 2, 8, 2);
             layout.Controls.Add(numMoney, 1, 0);
 
-            layout.Controls.Add(MakeLabel("副金钱 VAR198"), 0, 1);
+            layout.Controls.Add(MakeLabel("钱包 B · VAR198"), 0, 1);
             numMoney2 = MakeNumber();
+            numMoney2.Margin = new Padding(3, 2, 8, 2);
             layout.Controls.Add(numMoney2, 1, 1);
+
+            chkMoneySync = new CheckBox();
+            chkMoneySync.Text = "两栏同步（改一栏时另一栏跟随）";
+            chkMoneySync.AutoSize = true;
+            chkMoneySync.Margin = new Padding(3, 3, 3, 2);
+            chkMoneySync.CheckedChanged += delegate
+            {
+                if (chkMoneySync.Checked)
+                    SyncMoney(numMoney, numMoney2);
+            };
+            layout.SetColumnSpan(chkMoneySync, 2);
+            layout.Controls.Add(chkMoneySync, 0, 2);
+
+            Label note = new Label();
+            note.Dock = DockStyle.Fill;
+            note.AutoSize = false;
+            note.Text = "A、B 为分章节使用的两个钱袋（STAGE6 才合并），不确定就两栏同步；上限 65535。";
+            note.Margin = new Padding(3, 2, 3, 2);
+            layout.SetColumnSpan(note, 2);
+            layout.Controls.Add(note, 0, 3);
+
+            numMoney.ValueChanged += delegate { SyncMoney(numMoney, numMoney2); };
+            numMoney2.ValueChanged += delegate { SyncMoney(numMoney2, numMoney); };
+        }
+
+        private void SyncMoney(NumericUpDown source, NumericUpDown target)
+        {
+            if (syncingMoney || chkMoneySync == null || !chkMoneySync.Checked)
+                return;
+            syncingMoney = true;
+            try
+            {
+                SetNum(target, (int)source.Value);
+            }
+            finally
+            {
+                syncingMoney = false;
+            }
         }
 
         private void BuildItemBox(GroupBox box)
@@ -336,11 +461,26 @@ namespace R2Trainer
 
         private void BuildCharacterTab(TabPage page)
         {
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(10, 8, 10, 8);
+            root.ColumnCount = 1;
+            root.RowCount = 2;
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 108F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            page.Controls.Add(root);
+
+            GroupBox levelBox = new GroupBox();
+            levelBox.Text = "按原版规则升级（需求 =(等级−9)×100；每级 HP/SP 上限 +5、六维各 +1）";
+            levelBox.Dock = DockStyle.Fill;
+            root.Controls.Add(levelBox, 0, 0);
+            BuildLevelHelperBox(levelBox);
+
             GroupBox box = new GroupBox();
             box.Text = "角色属性（16 位变量，写入前请确认游戏已关闭）";
             box.Dock = DockStyle.Fill;
             box.Padding = new Padding(12);
-            page.Controls.Add(box);
+            root.Controls.Add(box, 0, 1);
 
             TableLayoutPanel layout = new TableLayoutPanel();
             layout.Dock = DockStyle.Fill;
@@ -374,6 +514,8 @@ namespace R2Trainer
                 fields.SpMax = MakeNumber();
                 fields.Exp = MakeNumber();
                 characters[r] = fields;
+                fields.Level.ValueChanged += LevelValueChanged;
+                fields.Exp.ValueChanged += LevelValueChanged;
 
                 layout.Controls.Add(fields.Level, 1, r + 1);
                 layout.Controls.Add(fields.Hp, 2, r + 1);
@@ -384,10 +526,234 @@ namespace R2Trainer
             }
 
             Label note = new Label();
-            note.Text = "提示：只改当前 HP/SP 最安全；等级和上限改动可能影响战斗数值计算。";
+            note.Text = "提示：直接改等级不会自动补成长，建议用上方升级助手；当前 HP/SP 不能大于各自上限。";
             note.AutoSize = true;
             layout.SetColumnSpan(note, 7);
             layout.Controls.Add(note, 0, 6);
+        }
+
+        private void BuildLevelHelperBox(GroupBox box)
+        {
+            TableLayoutPanel layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.Padding = new Padding(10, 5, 10, 3);
+            layout.ColumnCount = 1;
+            layout.RowCount = 2;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            box.Controls.Add(layout);
+
+            FlowLayoutPanel row = new FlowLayoutPanel();
+            row.Dock = DockStyle.Fill;
+            row.WrapContents = false;
+            row.Padding = new Padding(0);
+            layout.Controls.Add(row, 0, 0);
+
+            Label charLabel = MakeLabel("角色");
+            charLabel.Margin = new Padding(3, 7, 3, 3);
+            row.Controls.Add(charLabel);
+
+            cmbLevelChar = new ComboBox();
+            cmbLevelChar.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbLevelChar.Width = 96;
+            cmbLevelChar.Margin = new Padding(3, 4, 12, 3);
+            for (int i = 0; i < GameVars.Characters.Length; i++)
+                cmbLevelChar.Items.Add(GameVars.Characters[i].Name);
+            cmbLevelChar.SelectedIndexChanged += LevelChar_Changed;
+            row.Controls.Add(cmbLevelChar);
+
+            Button one = MakeActionButton("升一级（扣经验）");
+            one.Width = 126;
+            one.Height = 27;
+            one.Margin = new Padding(3, 2, 8, 2);
+            one.Click += LevelOne_Click;
+            row.Controls.Add(one);
+
+            Label targetLabel = MakeLabel("直升到 Lv");
+            targetLabel.Margin = new Padding(3, 7, 3, 3);
+            row.Controls.Add(targetLabel);
+
+            numLevelTarget = MakeNumber();
+            numLevelTarget.Width = 58;
+            numLevelTarget.Margin = new Padding(3, 4, 6, 3);
+            row.Controls.Add(numLevelTarget);
+
+            Button jump = MakeActionButton("直升并清零经验");
+            jump.Width = 122;
+            jump.Height = 27;
+            jump.Margin = new Padding(3, 2, 8, 2);
+            jump.Click += LevelJump_Click;
+            row.Controls.Add(jump);
+
+            Button fill = MakeActionButton("补足下一级经验");
+            fill.Width = 118;
+            fill.Height = 27;
+            fill.Margin = new Padding(3, 2, 3, 2);
+            fill.Click += LevelFillExp_Click;
+            row.Controls.Add(fill);
+
+            lblLevelSummary = new Label();
+            lblLevelSummary.Dock = DockStyle.Fill;
+            lblLevelSummary.AutoSize = false;
+            lblLevelSummary.TextAlign = ContentAlignment.MiddleLeft;
+            lblLevelSummary.Text = "";
+            layout.Controls.Add(lblLevelSummary, 0, 1);
+        }
+
+        private void LevelChar_Changed(object sender, EventArgs e)
+        {
+            if (populating || cmbLevelChar == null || cmbLevelChar.SelectedIndex < 0)
+                return;
+            SetLevelTargetDefault();
+            UpdateLevelHelper();
+        }
+
+        private void LevelValueChanged(object sender, EventArgs e)
+        {
+            if (!populating)
+                UpdateLevelHelper();
+        }
+
+        private void SetLevelTargetDefault()
+        {
+            if (cmbLevelChar == null || cmbLevelChar.SelectedIndex < 0 || numLevelTarget == null)
+                return;
+            int i = cmbLevelChar.SelectedIndex;
+            if (i >= characters.Length || characters[i] == null)
+                return;
+            int level = (int)characters[i].Level.Value;
+            SetNum(numLevelTarget, level < 65535 ? level + 1 : 65535);
+        }
+
+        private GrowthState ReadGrowthState(int index)
+        {
+            CharacterFields fields = characters[index];
+            DataGridViewRow row = gridCombat.Rows[index];
+            GrowthState state = new GrowthState();
+            state.Level = (int)fields.Level.Value;
+            state.Exp = (int)fields.Exp.Value;
+            state.HpMax = (int)fields.HpMax.Value;
+            state.SpMax = (int)fields.SpMax.Value;
+            state.Attack = GridInt(row, 1);
+            state.Evade = GridInt(row, 2);
+            state.Damage = GridInt(row, 3);
+            state.Endurance = GridInt(row, 4);
+            state.Knowledge = GridInt(row, 5);
+            state.Luck = GridInt(row, 6);
+            return state;
+        }
+
+        private void WriteGrowthState(int index, GrowthState state)
+        {
+            CharacterFields fields = characters[index];
+            SetNum(fields.Level, state.Level);
+            SetNum(fields.Exp, state.Exp);
+            SetNum(fields.HpMax, state.HpMax);
+            SetNum(fields.SpMax, state.SpMax);
+            DataGridViewRow row = gridCombat.Rows[index];
+            row.Cells[1].Value = state.Attack;
+            row.Cells[2].Value = state.Evade;
+            row.Cells[3].Value = state.Damage;
+            row.Cells[4].Value = state.Endurance;
+            row.Cells[5].Value = state.Knowledge;
+            row.Cells[6].Value = state.Luck;
+        }
+
+        private void UpdateLevelHelper()
+        {
+            if (cmbLevelChar == null || lblLevelSummary == null || cmbLevelChar.SelectedIndex < 0)
+                return;
+            int i = cmbLevelChar.SelectedIndex;
+            if (i >= characters.Length || characters[i] == null || gridCombat == null || gridCombat.Rows.Count <= i)
+                return;
+            try
+            {
+                GrowthState state = ReadGrowthState(i);
+                long cost = GrowthRules.LevelUpCost(state.Level);
+                string status;
+                if (cost <= 0)
+                    status = "下一级无需经验";
+                else if (cost > GrowthRules.MaxStat)
+                    status = "下一级所需经验超过上限 65535，无法用经验升级";
+                else if (state.Exp >= cost)
+                    status = "下一级需 " + cost + " 经验（已足够）";
+                else
+                    status = "下一级需 " + cost + " 经验（还差 " + (cost - state.Exp) + "）";
+                int can = GrowthRules.AvailableLevelUps(state);
+                int maxTarget = GrowthRules.MaxTargetLevel(state);
+                lblLevelSummary.Text = String.Format(
+                    "{0}：Lv {1}，经验 {2}；{3}；按经验可升 {4} 级，最高直升 Lv {5}。",
+                    GameVars.Characters[i].Name, state.Level, state.Exp, status, can, maxTarget);
+            }
+            catch
+            {
+                lblLevelSummary.Text = "请先确认该角色的等级、经验与六维都为 0–65535 的整数。";
+            }
+        }
+
+        private void LevelOne_Click(object sender, EventArgs e)
+        {
+            if (cmbLevelChar.SelectedIndex < 0)
+                return;
+            int i = cmbLevelChar.SelectedIndex;
+            try
+            {
+                GrowthState before = ReadGrowthState(i);
+                GrowthState after = GrowthRules.NaturalLevelUp(before);
+                WriteGrowthState(i, after);
+                SetLevelTargetDefault();
+                UpdateLevelHelper();
+                SetState(GameVars.Characters[i].Name + "：已预填升一级到 Lv " + after.Level + "（已扣经验，上限与六维按规则补齐，当前 HP/SP 不变），点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "升级失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void LevelJump_Click(object sender, EventArgs e)
+        {
+            if (cmbLevelChar.SelectedIndex < 0)
+                return;
+            int i = cmbLevelChar.SelectedIndex;
+            try
+            {
+                GrowthState before = ReadGrowthState(i);
+                int target = (int)numLevelTarget.Value;
+                GrowthState after = GrowthRules.JumpToLevel(before, target);
+                WriteGrowthState(i, after);
+                SetLevelTargetDefault();
+                UpdateLevelHelper();
+                SetState(GameVars.Characters[i].Name + "：已预填直升 Lv " + after.Level + "（每级成长已补齐，经验清零，当前 HP/SP 不变），点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "直升失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void LevelFillExp_Click(object sender, EventArgs e)
+        {
+            if (cmbLevelChar.SelectedIndex < 0)
+                return;
+            int i = cmbLevelChar.SelectedIndex;
+            try
+            {
+                GrowthState before = ReadGrowthState(i);
+                GrowthState after = GrowthRules.FillExpForNext(before);
+                if (after.Exp == before.Exp)
+                {
+                    MessageBox.Show(this, "当前经验已经足够升下一级，可直接点击“升一级（扣经验）”。", "经验已足够", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                WriteGrowthState(i, after);
+                UpdateLevelHelper();
+                SetState(GameVars.Characters[i].Name + "：已把经验补到 " + after.Exp + "（刚好够升下一级，等级不变），点击“应用并保存”写入存档。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "补足经验失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private void BuildCombatTab(TabPage page)
@@ -564,6 +930,109 @@ namespace R2Trainer
             listTop.Controls.Add(list);
         }
 
+        private void BuildHistoryTab(TabPage page)
+        {
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(12);
+            root.ColumnCount = 1;
+            root.RowCount = 4;
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
+            page.Controls.Add(root);
+
+            Label desc = new Label();
+            desc.Dock = DockStyle.Fill;
+            desc.Text = "每次保存前会自动创建快照；首次快照标记为“原始”并永久保留，自动与手动快照各保留最近 20 份。\n恢复快照前会先备份当前存档，游戏运行时禁止恢复。";
+            root.Controls.Add(desc, 0, 0);
+
+            lvBackups = new ListView();
+            lvBackups.Dock = DockStyle.Fill;
+            lvBackups.View = View.Details;
+            lvBackups.FullRowSelect = true;
+            lvBackups.MultiSelect = false;
+            lvBackups.HideSelection = false;
+            lvBackups.GridLines = true;
+            lvBackups.Columns.Add("时间", 150);
+            lvBackups.Columns.Add("类型", 58);
+            lvBackups.Columns.Add("大小", 72);
+            lvBackups.Columns.Add("备注", 340);
+            lvBackups.SelectedIndexChanged += BackupSelection_Changed;
+            lvBackups.Resize += delegate { ResizeBackupColumns(); };
+            root.Controls.Add(lvBackups, 0, 1);
+
+            TableLayoutPanel noteLayout = new TableLayoutPanel();
+            noteLayout.Dock = DockStyle.Fill;
+            noteLayout.ColumnCount = 4;
+            noteLayout.RowCount = 1;
+            noteLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44F));
+            noteLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            noteLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96F));
+            noteLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 172F));
+            root.Controls.Add(noteLayout, 0, 2);
+
+            Label noteLabel = MakeLabel("备注");
+            noteLabel.Margin = new Padding(3, 8, 3, 3);
+            noteLayout.Controls.Add(noteLabel, 0, 0);
+
+            txtBackupNote = new TextBox();
+            txtBackupNote.Dock = DockStyle.Fill;
+            txtBackupNote.MaxLength = 120;
+            txtBackupNote.Margin = new Padding(3, 6, 6, 3);
+            noteLayout.Controls.Add(txtBackupNote, 1, 0);
+
+            btnSaveNote = MakeActionButton("保存备注");
+            btnSaveNote.Dock = DockStyle.Fill;
+            btnSaveNote.Height = 28;
+            btnSaveNote.Margin = new Padding(3, 4, 6, 4);
+            btnSaveNote.Click += SaveBackupNote_Click;
+            noteLayout.Controls.Add(btnSaveNote, 2, 0);
+
+            btnSnapshotNow = MakeActionButton("立即备份（可备注）");
+            btnSnapshotNow.Dock = DockStyle.Fill;
+            btnSnapshotNow.Height = 28;
+            btnSnapshotNow.Margin = new Padding(3, 4, 3, 4);
+            btnSnapshotNow.Click += SnapshotNow_Click;
+            noteLayout.Controls.Add(btnSnapshotNow, 3, 0);
+
+            FlowLayoutPanel actions = new FlowLayoutPanel();
+            actions.Dock = DockStyle.Fill;
+            actions.WrapContents = false;
+            actions.Padding = new Padding(0, 4, 0, 0);
+            root.Controls.Add(actions, 0, 3);
+
+            btnRestoreSnapshot = MakeActionButton("恢复选中的快照");
+            btnRestoreSnapshot.Width = 150;
+            btnRestoreSnapshot.Height = 28;
+            btnRestoreSnapshot.Margin = new Padding(3, 2, 8, 2);
+            btnRestoreSnapshot.Click += RestoreBackup_Click;
+            actions.Controls.Add(btnRestoreSnapshot);
+
+            Button refresh = MakeActionButton("刷新列表");
+            refresh.Width = 100;
+            refresh.Height = 28;
+            refresh.Margin = new Padding(3, 2, 8, 2);
+            refresh.Click += delegate { RefreshBackupList(); };
+            actions.Controls.Add(refresh);
+        }
+
+        private void ResizeBackupColumns()
+        {
+            if (lvBackups == null || lvBackups.Columns.Count < 4)
+                return;
+            int width = lvBackups.ClientSize.Width
+                - lvBackups.Columns[0].Width
+                - lvBackups.Columns[1].Width
+                - lvBackups.Columns[2].Width
+                - SystemInformation.VerticalScrollBarWidth
+                - 8;
+            if (width < 120)
+                width = 120;
+            lvBackups.Columns[3].Width = width;
+        }
+
         private Label MakeLabel(string text)
         {
             Label label = new Label();
@@ -646,6 +1115,7 @@ namespace R2Trainer
                     SetState("请先选择包含 RANCE2.exe 的游戏目录。");
                     save = null;
                     currentPath = null;
+                    RefreshBackupList();
                     UpdateProcessState();
                     return;
                 }
@@ -654,6 +1124,7 @@ namespace R2Trainer
                     SetState("找不到游戏目录：" + directory);
                     save = null;
                     currentPath = null;
+                    RefreshBackupList();
                     UpdateProcessState();
                     return;
                 }
@@ -673,6 +1144,7 @@ namespace R2Trainer
                     SetState("目录中没有找到 [a-z]sleep.asd 存档。");
                     save = null;
                     currentPath = null;
+                    RefreshBackupList();
                     UpdateProcessState();
                     return;
                 }
@@ -708,6 +1180,7 @@ namespace R2Trainer
                 save = SaveFile.Load(slot.Path);
                 currentPath = slot.Path;
                 PopulateFields();
+                RefreshBackupList();
                 SetState("已读取 " + Path.GetFileName(slot.Path) + "（页 0，变量数 " + save.ValueCount + "）");
                 UpdateProcessState();
             }
@@ -716,6 +1189,7 @@ namespace R2Trainer
                 save = null;
                 currentPath = null;
                 SetState("读取失败：" + ex.Message);
+                RefreshBackupList();
                 UpdateProcessState();
                 MessageBox.Show(this, ex.Message, "读取失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -723,28 +1197,46 @@ namespace R2Trainer
 
         private void PopulateFields()
         {
-            SetNum(numMoney, save.Get(GameVars.Money));
-            SetNum(numMoney2, save.Get(GameVars.Money2));
-            SetNum(numItem1, save.Get(GameVars.Item1));
-            SetNum(numItem2, save.Get(GameVars.Item2));
-            SetNum(numItem3, save.Get(GameVars.Item3));
-
-            for (int i = 0; i < GameVars.Characters.Length; i++)
+            populating = true;
+            syncingMoney = true;
+            try
             {
-                CharacterDef def = GameVars.Characters[i];
-                CharacterFields fields = characters[i];
-                SetNum(fields.Level, save.Get(def.Level));
-                SetNum(fields.Hp, save.Get(def.Hp));
-                SetNum(fields.HpMax, save.Get(def.HpMax));
-                SetNum(fields.Sp, save.Get(def.Sp));
-                SetNum(fields.SpMax, save.Get(def.SpMax));
-                SetNum(fields.Exp, save.Get(def.Exp));
-            }
+                chkMoneySync.Checked = false;
+                SetNum(numMoney, save.Get(GameVars.Money));
+                SetNum(numMoney2, save.Get(GameVars.Money2));
+                SetNum(numItem1, save.Get(GameVars.Item1));
+                SetNum(numItem2, save.Get(GameVars.Item2));
+                SetNum(numItem3, save.Get(GameVars.Item3));
+                chkAutoBattle.Checked = save.Get(GameVars.AutoBattle) != 0;
+                chkSkipEncounters.Checked = save.Get(GameVars.SkipEncounters) != 0;
+                chkDebugMenu.Checked = save.Get(GameVars.DebugMenu) != 0;
 
-            SetNum(numVarIndex, 0);
-            ReadVariable();
-            RefreshVariableGrid();
-            PopulateCombatGrid();
+                for (int i = 0; i < GameVars.Characters.Length; i++)
+                {
+                    CharacterDef def = GameVars.Characters[i];
+                    CharacterFields fields = characters[i];
+                    SetNum(fields.Level, save.Get(def.Level));
+                    SetNum(fields.Hp, save.Get(def.Hp));
+                    SetNum(fields.HpMax, save.Get(def.HpMax));
+                    SetNum(fields.Sp, save.Get(def.Sp));
+                    SetNum(fields.SpMax, save.Get(def.SpMax));
+                    SetNum(fields.Exp, save.Get(def.Exp));
+                }
+
+                SetNum(numVarIndex, 0);
+                ReadVariable();
+                RefreshVariableGrid();
+                PopulateCombatGrid();
+                if (cmbLevelChar.SelectedIndex < 0)
+                    cmbLevelChar.SelectedIndex = 0;
+            }
+            finally
+            {
+                syncingMoney = false;
+                populating = false;
+            }
+            SetLevelTargetDefault();
+            UpdateLevelHelper();
         }
 
         private void PopulateCombatGrid()
@@ -897,21 +1389,50 @@ namespace R2Trainer
                 }
             }
 
-            DialogResult answer = MessageBox.Show(this,
-                "将把界面数值写入：\r\n" + currentPath + "\r\n\r\n原文件会备份为 .bak，是否继续？",
-                "确认写入",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-            if (answer != DialogResult.Yes)
+            SaveFile proposed;
+            try
+            {
+                proposed = save.Clone();
+                ApplyUiTo(proposed);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "数值无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
+            }
+
+            List<FieldChange> changes;
+            try
+            {
+                SaveFile onDisk = SaveFile.Load(currentPath);
+                changes = SaveDiff.Compute(onDisk, proposed, GameVars.GetFieldLabels());
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "读取当前存档失败：" + ex.Message, "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (changes.Count == 0)
+            {
+                MessageBox.Show(this, "界面数值与当前存档一致，没有需要写入的改动。", "没有改动", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (ChangePreviewDialog preview = new ChangePreviewDialog(currentPath, changes))
+            {
+                if (preview.ShowDialog(this) != DialogResult.OK)
+                    return;
+            }
 
             try
             {
-                ReadUiIntoMemory();
+                BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Auto, String.Empty);
+                save = proposed;
                 WriteSaveWithBackup();
                 save = SaveFile.Load(currentPath);
                 PopulateFields();
-                SetState("保存成功：" + Path.GetFileName(currentPath) + "（备份 " + Path.GetFileName(currentPath) + ".bak）");
+                RefreshBackupList();
+                SetState("保存成功：" + Path.GetFileName(currentPath) + "（" + changes.Count + " 项改动；已创建 .bak 与历史快照）");
                 UpdateProcessState();
             }
             catch (Exception ex)
@@ -920,38 +1441,41 @@ namespace R2Trainer
             }
         }
 
-        private void ReadUiIntoMemory()
+        private void ApplyUiTo(SaveFile target)
         {
-            save.Set(GameVars.Money, (int)numMoney.Value);
-            save.Set(GameVars.Money2, (int)numMoney2.Value);
-            save.Set(GameVars.Item1, (int)numItem1.Value);
-            save.Set(GameVars.Item2, (int)numItem2.Value);
-            save.Set(GameVars.Item3, (int)numItem3.Value);
+            target.Set(GameVars.Money, (int)numMoney.Value);
+            target.Set(GameVars.Money2, (int)numMoney2.Value);
+            target.Set(GameVars.Item1, (int)numItem1.Value);
+            target.Set(GameVars.Item2, (int)numItem2.Value);
+            target.Set(GameVars.Item3, (int)numItem3.Value);
+            target.Set(GameVars.AutoBattle, chkAutoBattle.Checked ? 1 : 0);
+            target.Set(GameVars.SkipEncounters, chkSkipEncounters.Checked ? 1 : 0);
+            target.Set(GameVars.DebugMenu, chkDebugMenu.Checked ? 1 : 0);
 
             for (int i = 0; i < GameVars.Characters.Length; i++)
             {
                 CharacterDef def = GameVars.Characters[i];
                 CharacterFields fields = characters[i];
-                save.Set(def.Level, (int)fields.Level.Value);
-                save.Set(def.Hp, (int)fields.Hp.Value);
-                save.Set(def.HpMax, (int)fields.HpMax.Value);
-                save.Set(def.Sp, (int)fields.Sp.Value);
-                save.Set(def.SpMax, (int)fields.SpMax.Value);
-                save.Set(def.Exp, (int)fields.Exp.Value);
+                target.Set(def.Level, (int)fields.Level.Value);
+                target.Set(def.Hp, (int)fields.Hp.Value);
+                target.Set(def.HpMax, (int)fields.HpMax.Value);
+                target.Set(def.Sp, (int)fields.Sp.Value);
+                target.Set(def.SpMax, (int)fields.SpMax.Value);
+                target.Set(def.Exp, (int)fields.Exp.Value);
 
                 DataGridViewRow row = gridCombat.Rows[i];
-                save.Set(def.Attack, GridInt(row, 1));
-                save.Set(def.Evade, GridInt(row, 2));
-                save.Set(def.Damage, GridInt(row, 3));
-                save.Set(def.Endurance, GridInt(row, 4));
-                save.Set(def.Knowledge, GridInt(row, 5));
-                save.Set(def.Luck, GridInt(row, 6));
-                save.Set(def.Weapon, GridInt(row, 7));
-                save.Set(def.WeaponDamage, GridInt(row, 8));
-                save.Set(def.Stamina, GridInt(row, 9));
-                save.Set(def.Armor, GridInt(row, 10));
-                save.Set(def.Defense, GridInt(row, 11));
-                save.Set(def.Item, GridInt(row, 12));
+                target.Set(def.Attack, GridInt(row, 1));
+                target.Set(def.Evade, GridInt(row, 2));
+                target.Set(def.Damage, GridInt(row, 3));
+                target.Set(def.Endurance, GridInt(row, 4));
+                target.Set(def.Knowledge, GridInt(row, 5));
+                target.Set(def.Luck, GridInt(row, 6));
+                target.Set(def.Weapon, GridInt(row, 7));
+                target.Set(def.WeaponDamage, GridInt(row, 8));
+                target.Set(def.Stamina, GridInt(row, 9));
+                target.Set(def.Armor, GridInt(row, 10));
+                target.Set(def.Defense, GridInt(row, 11));
+                target.Set(def.Item, GridInt(row, 12));
             }
         }
 
@@ -985,22 +1509,214 @@ namespace R2Trainer
                 return;
             }
 
-            if (MessageBox.Show(this, "用备份覆盖当前存档？", "撤销修改", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show(this, "用 .bak 备份覆盖当前存档？\r\n\r\n恢复前会把当前状态另存为历史快照。", "撤销修改", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
             try
             {
                 SaveFile.ValidateFile(backup);
+                BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Auto, "撤销前自动备份");
                 File.Copy(backup, currentPath, true);
                 save = SaveFile.Load(currentPath);
                 PopulateFields();
-                SetState("已从 .bak 恢复。");
+                RefreshBackupList();
+                SetState("已从 .bak 恢复（恢复前状态已存入历史快照）。");
                 UpdateProcessState();
             }
             catch (Exception ex)
             {
                 MessageBox.Show(this, ex.Message, "恢复失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private void RefreshBackupList()
+        {
+            RefreshBackupList(null);
+        }
+
+        private void RefreshBackupList(string selectPath)
+        {
+            if (lvBackups == null)
+                return;
+            updatingBackupSelection = true;
+            ListViewItem selectItem = null;
+            try
+            {
+                lvBackups.BeginUpdate();
+                lvBackups.Items.Clear();
+                if (currentPath != null)
+                {
+                    List<BackupEntry> entries = BackupHistory.List(currentPath);
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        BackupEntry entry = entries[i];
+                        ListViewItem item = new ListViewItem(entry.Timestamp == DateTime.MinValue
+                            ? String.Empty
+                            : entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss"));
+                        item.SubItems.Add(entry.KindLabel);
+                        item.SubItems.Add(FormatSize(entry.Size));
+                        item.SubItems.Add(entry.Note);
+                        item.Tag = entry;
+                        lvBackups.Items.Add(item);
+                        if (selectPath != null && String.Equals(entry.FilePath, selectPath, StringComparison.OrdinalIgnoreCase))
+                            selectItem = item;
+                    }
+                }
+                if (selectItem != null)
+                {
+                    selectItem.Selected = true;
+                    selectItem.EnsureVisible();
+                }
+                lvBackups.EndUpdate();
+            }
+            finally
+            {
+                updatingBackupSelection = false;
+            }
+            BackupEntry selected = SelectedBackup();
+            txtBackupNote.Text = selected != null ? selected.Note : String.Empty;
+            UpdateHistoryButtons();
+        }
+
+        private BackupEntry SelectedBackup()
+        {
+            if (lvBackups == null || lvBackups.SelectedItems.Count == 0)
+                return null;
+            return lvBackups.SelectedItems[0].Tag as BackupEntry;
+        }
+
+        private void BackupSelection_Changed(object sender, EventArgs e)
+        {
+            if (updatingBackupSelection)
+                return;
+            BackupEntry entry = SelectedBackup();
+            txtBackupNote.Text = entry != null ? entry.Note : String.Empty;
+            UpdateHistoryButtons();
+        }
+
+        private void UpdateHistoryButtons()
+        {
+            if (btnSaveNote == null)
+                return;
+            BackupEntry entry = SelectedBackup();
+            bool hasSave = save != null && currentPath != null;
+            txtBackupNote.Enabled = entry != null;
+            btnSaveNote.Enabled = entry != null;
+            btnSnapshotNow.Enabled = hasSave;
+            btnRestoreSnapshot.Enabled = entry != null && hasSave && !IsGameRunning();
+        }
+
+        private void SaveBackupNote_Click(object sender, EventArgs e)
+        {
+            BackupEntry entry = SelectedBackup();
+            if (entry == null)
+            {
+                MessageBox.Show(this, "请先在列表中选中一个快照。", "没有选中快照", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try
+            {
+                BackupHistory.SaveNote(entry.FilePath, txtBackupNote.Text);
+                RefreshBackupList(entry.FilePath);
+                SetState("已保存快照备注。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "保存备注失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void SnapshotNow_Click(object sender, EventArgs e)
+        {
+            if (currentPath == null || save == null)
+            {
+                MessageBox.Show(this, "请先读取存档。", "没有存档", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            string note = PromptDialog.Ask(this, "立即备份当前存档", "为这份快照写一个备注（可留空，例如“Boss 前”）：", String.Empty);
+            if (note == null)
+                return;
+            try
+            {
+                BackupEntry entry = BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Manual, note);
+                RefreshBackupList(entry.FilePath);
+                SetState("已创建手动快照：" + entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss") + "（备份的是磁盘上的当前存档，不含未保存的界面改动）。");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "备份失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void RestoreBackup_Click(object sender, EventArgs e)
+        {
+            BackupEntry entry = SelectedBackup();
+            if (entry == null)
+            {
+                MessageBox.Show(this, "请先在列表中选中一个快照。", "没有选中快照", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (currentPath == null || save == null)
+            {
+                MessageBox.Show(this, "请先读取存档。", "没有存档", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (IsGameRunning())
+            {
+                MessageBox.Show(this, "游戏正在运行，请先关闭游戏再恢复存档。", "游戏未关闭", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try
+            {
+                SaveFile snapshot = SaveFile.Load(entry.FilePath);
+                if (FilesEqual(currentPath, entry.FilePath))
+                {
+                    MessageBox.Show(this, "当前存档与该快照内容一致，无需恢复。", "无需恢复", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                string notePart = String.IsNullOrEmpty(entry.Note) ? String.Empty : "\r\n备注：" + entry.Note;
+                DialogResult answer = MessageBox.Show(this,
+                    "将用以下快照覆盖当前存档：\r\n" + entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss") + "（" + entry.KindLabel + "）" + notePart +
+                    "\r\n\r\n恢复前会先把当前存档另存为新的自动快照，可再次回退。是否继续？",
+                    "恢复快照",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes)
+                    return;
+
+                BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Auto, "恢复前自动备份");
+                SaveWriter.Write(snapshot, currentPath);
+                save = SaveFile.Load(currentPath);
+                PopulateFields();
+                RefreshBackupList();
+                SetState("已恢复快照：" + entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss") + "（恢复前状态已另存为自动快照）。");
+                UpdateProcessState();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "恢复失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private static bool FilesEqual(string leftPath, string rightPath)
+        {
+            byte[] left = File.ReadAllBytes(leftPath);
+            byte[] right = File.ReadAllBytes(rightPath);
+            if (left.Length != right.Length)
+                return false;
+            for (int i = 0; i < left.Length; i++)
+            {
+                if (left[i] != right[i])
+                    return false;
+            }
+            return true;
+        }
+
+        private static string FormatSize(long bytes)
+        {
+            if (bytes < 1024)
+                return bytes + " B";
+            return (bytes / 1024.0).ToString("0.0") + " KB";
         }
 
         private void ProcessTimer_Tick(object sender, EventArgs e)
@@ -1014,6 +1730,13 @@ namespace R2Trainer
             btnApply.Enabled = save != null && currentPath != null && !running;
             lblRunState.Text = running ? "● 游戏运行中，禁止写入" : "● 游戏未运行";
             lblRunState.ForeColor = running ? Color.Firebrick : Color.ForestGreen;
+            if (btnRestoreSnapshot != null)
+            {
+                BackupEntry entry = SelectedBackup();
+                bool hasSave = save != null && currentPath != null;
+                btnSnapshotNow.Enabled = hasSave;
+                btnRestoreSnapshot.Enabled = entry != null && hasSave && !running;
+            }
         }
 
         private bool IsGameRunning()
@@ -1053,6 +1776,135 @@ namespace R2Trainer
         }
     }
 
+    internal sealed class ChangePreviewDialog : Form
+    {
+        public ChangePreviewDialog(string savePath, IList<FieldChange> changes)
+        {
+            Text = "确认写入 — 改动预览";
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(600, 452);
+            MinimumSize = new Size(520, 360);
+            MinimizeBox = false;
+            MaximizeBox = false;
+            ShowInTaskbar = false;
+            Font = new Font("Microsoft YaHei UI", 9F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+
+            TableLayoutPanel root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Padding = new Padding(12);
+            root.ColumnCount = 1;
+            root.RowCount = 3;
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 64F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+            Controls.Add(root);
+
+            Label info = new Label();
+            info.Dock = DockStyle.Fill;
+            info.Text = "将写入：" + savePath + "\n共 " + changes.Count + " 项改动。确认后写入，并自动生成 .bak 与历史快照：";
+            root.Controls.Add(info, 0, 0);
+
+            ListView list = new ListView();
+            list.Dock = DockStyle.Fill;
+            list.View = View.Details;
+            list.FullRowSelect = true;
+            list.GridLines = true;
+            list.HideSelection = false;
+            list.MultiSelect = false;
+            list.Columns.Add("项目", 320);
+            list.Columns.Add("原值", 100);
+            list.Columns.Add("新值", 100);
+            for (int i = 0; i < changes.Count; i++)
+            {
+                FieldChange change = changes[i];
+                ListViewItem item = new ListViewItem(change.Name);
+                item.SubItems.Add(change.OldValue.ToString());
+                item.SubItems.Add(change.NewValue.ToString());
+                list.Items.Add(item);
+            }
+            root.Controls.Add(list, 0, 1);
+
+            FlowLayoutPanel buttons = new FlowLayoutPanel();
+            buttons.Dock = DockStyle.Fill;
+            buttons.FlowDirection = FlowDirection.RightToLeft;
+            buttons.WrapContents = false;
+            buttons.Padding = new Padding(0, 4, 0, 0);
+            root.Controls.Add(buttons, 0, 2);
+
+            Button ok = new Button();
+            ok.Text = "写入存档";
+            ok.Width = 104;
+            ok.Height = 28;
+            ok.DialogResult = DialogResult.OK;
+            buttons.Controls.Add(ok);
+
+            Button cancel = new Button();
+            cancel.Text = "取消";
+            cancel.Width = 84;
+            cancel.Height = 28;
+            cancel.DialogResult = DialogResult.Cancel;
+            buttons.Controls.Add(cancel);
+
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
+    }
+
+    internal static class PromptDialog
+    {
+        public static string Ask(IWin32Window owner, string title, string prompt, string initial)
+        {
+            using (Form form = new Form())
+            {
+                form.Text = title;
+                form.StartPosition = FormStartPosition.CenterParent;
+                form.ClientSize = new Size(420, 132);
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                form.MinimizeBox = false;
+                form.MaximizeBox = false;
+                form.ShowInTaskbar = false;
+                form.Font = new Font("Microsoft YaHei UI", 9F);
+                form.AutoScaleMode = AutoScaleMode.Dpi;
+
+                Label label = new Label();
+                label.Text = prompt;
+                label.AutoSize = true;
+                label.Location = new Point(14, 14);
+                form.Controls.Add(label);
+
+                TextBox text = new TextBox();
+                text.Location = new Point(14, 44);
+                text.Width = 390;
+                text.MaxLength = 120;
+                text.Text = initial ?? String.Empty;
+                form.Controls.Add(text);
+
+                Button ok = new Button();
+                ok.Text = "确定";
+                ok.Width = 84;
+                ok.Height = 28;
+                ok.Location = new Point(224, 90);
+                ok.DialogResult = DialogResult.OK;
+                form.Controls.Add(ok);
+
+                Button cancel = new Button();
+                cancel.Text = "取消";
+                cancel.Width = 84;
+                cancel.Height = 28;
+                cancel.Location = new Point(320, 90);
+                cancel.DialogResult = DialogResult.Cancel;
+                form.Controls.Add(cancel);
+
+                form.AcceptButton = ok;
+                form.CancelButton = cancel;
+                if (form.ShowDialog(owner) != DialogResult.OK)
+                    return null;
+                return text.Text.Trim();
+            }
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
@@ -1070,6 +1922,8 @@ namespace R2Trainer
                     form.ConfigureStartup(null, 2);
                 else if (args[i] == "--tab=advanced")
                     form.ConfigureStartup(null, 3);
+                else if (args[i] == "--tab=history")
+                    form.ConfigureStartup(null, 4);
             }
             Application.Run(form);
         }

@@ -60,6 +60,9 @@ namespace R2Trainer
         public const int Item1 = 95;
         public const int Item2 = 241;
         public const int Item3 = 243;
+        public const int DebugMenu = 187;
+        public const int AutoBattle = 195;
+        public const int SkipEncounters = 196;
 
         public static readonly CharacterDef[] Characters =
         {
@@ -74,6 +77,47 @@ namespace R2Trainer
             new CharacterDef("バード", 180, 169, 170, 171, 172, 179,
                 173, 174, 175, 176, 177, 178, 181, 182, 183, 184, 185, 186)
         };
+
+        public static List<KeyValuePair<int, string>> GetFieldLabels()
+        {
+            List<KeyValuePair<int, string>> labels = new List<KeyValuePair<int, string>>();
+            labels.Add(new KeyValuePair<int, string>(Money, "钱包 A（VAR94）"));
+            labels.Add(new KeyValuePair<int, string>(Money2, "钱包 B（VAR198）"));
+            labels.Add(new KeyValuePair<int, string>(Item1, "回复道具（世色癌）"));
+            labels.Add(new KeyValuePair<int, string>(Item2, "糖果（おかし）"));
+            labels.Add(new KeyValuePair<int, string>(Item3, "元气药（元気の薬）"));
+            labels.Add(new KeyValuePair<int, string>(DebugMenu, "省时：调试菜单"));
+            labels.Add(new KeyValuePair<int, string>(AutoBattle, "省时：自动战斗"));
+            labels.Add(new KeyValuePair<int, string>(SkipEncounters, "省时：关闭随机杂兵战"));
+            for (int i = 0; i < Characters.Length; i++)
+            {
+                CharacterDef c = Characters[i];
+                AddLabel(labels, c.Name, "等级", c.Level);
+                AddLabel(labels, c.Name, "当前HP", c.Hp);
+                AddLabel(labels, c.Name, "HP上限", c.HpMax);
+                AddLabel(labels, c.Name, "当前SP", c.Sp);
+                AddLabel(labels, c.Name, "SP上限", c.SpMax);
+                AddLabel(labels, c.Name, "经验值", c.Exp);
+                AddLabel(labels, c.Name, "命中", c.Attack);
+                AddLabel(labels, c.Name, "回避", c.Evade);
+                AddLabel(labels, c.Name, "破坏", c.Damage);
+                AddLabel(labels, c.Name, "耐久", c.Endurance);
+                AddLabel(labels, c.Name, "知识", c.Knowledge);
+                AddLabel(labels, c.Name, "好运", c.Luck);
+                AddLabel(labels, c.Name, "武器编号", c.Weapon);
+                AddLabel(labels, c.Name, "武器破坏", c.WeaponDamage);
+                AddLabel(labels, c.Name, "武器SP", c.Stamina);
+                AddLabel(labels, c.Name, "防具编号", c.Armor);
+                AddLabel(labels, c.Name, "防御", c.Defense);
+                AddLabel(labels, c.Name, "道具编号", c.Item);
+            }
+            return labels;
+        }
+
+        private static void AddLabel(List<KeyValuePair<int, string>> labels, string character, string field, int index)
+        {
+            labels.Add(new KeyValuePair<int, string>(index, character + " · " + field));
+        }
     }
 
     internal sealed class SaveFile
@@ -168,6 +212,17 @@ namespace R2Trainer
         public byte[] ToArray()
         {
             return (byte[])data.Clone();
+        }
+
+        public SaveFile Clone()
+        {
+            SaveFile copy = new SaveFile();
+            copy.FilePath = FilePath;
+            copy.data = (byte[])data.Clone();
+            copy.PageOffset = PageOffset;
+            copy.ValueOffset = ValueOffset;
+            copy.ValueCount = ValueCount;
+            return copy;
         }
 
         public void WriteTo(string path)

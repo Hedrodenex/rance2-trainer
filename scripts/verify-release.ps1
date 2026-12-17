@@ -65,6 +65,9 @@ foreach ($environmentName in 'USERPROFILE', 'USERNAME', 'COMPUTERNAME') {
     }
 }
 $absolutePathPattern = '(?i)(?<![A-Za-z0-9])[A-Z]:\\'
+$publicProjectUrls = @(
+    'https://github.com/Hedrodenex/rance2-trainer'
+)
 
 function Assert-PublicText {
     param(
@@ -72,6 +75,9 @@ function Assert-PublicText {
         [string]$Text
     )
 
+    foreach ($url in $publicProjectUrls) {
+        $Text = [regex]::Replace($Text, [regex]::Escape($url), '', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
     foreach ($value in $sensitiveValues) {
         if ($value -and $Text.IndexOf($value, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
             throw "$Label 检出本机隐私值。"

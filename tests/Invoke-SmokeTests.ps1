@@ -110,6 +110,8 @@ try {
         '/r:System.Windows.Forms.dll',
         (Join-Path $projectRoot 'src\R2SaveFile.cs'),
         (Join-Path $projectRoot 'src\R2SaveWriter.cs'),
+        (Join-Path $projectRoot 'src\R2GameRules.cs'),
+        (Join-Path $projectRoot 'src\R2BackupHistory.cs'),
         (Join-Path $projectRoot 'src\R2Trainer.cs'),
         (Join-Path $PSScriptRoot 'R2UiSmoke.cs')
     )
@@ -123,6 +125,32 @@ try {
         throw "界面烟雾测试失败：$($uiOutput -join [Environment]::NewLine)"
     }
 
+    $featureExe = Join-Path $buildDir 'R2FeatureTests.exe'
+    $featureArgs = @(
+        '/nologo',
+        '/codepage:65001',
+        '/target:exe',
+        '/platform:anycpu',
+        '/main:R2Trainer.Tests.FeatureTests',
+        "/out:$featureExe",
+        '/r:System.dll',
+        '/r:System.Core.dll',
+        (Join-Path $projectRoot 'src\R2SaveFile.cs'),
+        (Join-Path $projectRoot 'src\R2SaveWriter.cs'),
+        (Join-Path $projectRoot 'src\R2GameRules.cs'),
+        (Join-Path $projectRoot 'src\R2BackupHistory.cs'),
+        (Join-Path $PSScriptRoot 'R2FeatureTests.cs')
+    )
+    & $frameworkCompiler @featureArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw '功能测试编译失败。'
+    }
+
+    $featureOutput = & $featureExe $gameDir $savePath 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (($featureOutput | Out-String) -match '(?m)^features=OK\r?$')) {
+        throw "功能测试失败：$($featureOutput -join [Environment]::NewLine)"
+    }
+
     $leftovers = @(Get-ChildItem -LiteralPath $gameDir -Force | Where-Object { $_.Name -ne 'asleep.asd' })
     if ($leftovers.Count -ne 0) {
         throw '测试在合成游戏目录中留下了额外文件。'
@@ -130,6 +158,7 @@ try {
 
     Write-Output 'save.selftest=OK'
     Write-Output 'ui.load=OK'
+    Write-Output 'features=OK'
     Write-Output 'original.unchanged=OK'
 }
 finally {
