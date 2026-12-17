@@ -1,0 +1,11 @@
+.vs/
+build/
+dist/
+*.pdb
+*.user
+*.suo
+*.asd
+*.bak
+*.tmp
+Thumbs.db
+.DS_Store
