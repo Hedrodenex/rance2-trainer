@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -66,6 +67,230 @@ namespace R2Trainer
         }
     }
 
+    internal static class DpiLayout
+    {
+        public const float DesignDpi = 96F;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForSystem();
+
+        public static void PrepareForm(Form form)
+        {
+            form.AutoScaleDimensions = new SizeF(DesignDpi, DesignDpi);
+            form.AutoScaleMode = AutoScaleMode.None;
+        }
+
+        public static void ApplyToForm(Form form)
+        {
+            if (form == null)
+                return;
+            float scale = GetScale(form);
+            if (Math.Abs(scale - 1F) < 0.001F)
+                return;
+            SuspendTree(form);
+            try
+            {
+                ScaleTree(form, scale);
+            }
+            finally
+            {
+                ResumeTree(form);
+            }
+            form.PerformLayout();
+        }
+
+        public static int ScaleLogical(Control control, int logicalPixels)
+        {
+            return ScaleForDpi(logicalPixels, GetDpi(control));
+        }
+
+        internal static int ScaleForDpi(int logicalPixels, int dpi)
+        {
+            if (dpi <= 0)
+                dpi = 96;
+            return (int)Math.Round(logicalPixels * (dpi / DesignDpi));
+        }
+
+        private static float GetScale(Control control)
+        {
+            return GetDpi(control) / DesignDpi;
+        }
+
+        private static int GetDpi(Control control)
+        {
+            Control current = control;
+            while (current != null && !current.IsHandleCreated)
+                current = current.Parent;
+            int dpi = 0;
+            if (current != null)
+                dpi = (int)GetDpiForWindow(current.Handle);
+            if (dpi <= 0)
+            {
+                try
+                {
+                    dpi = (int)GetDpiForSystem();
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
+                        dpi = (int)Math.Round(graphics.DpiX);
+                }
+            }
+            if (dpi <= 0)
+                dpi = 96;
+            return dpi;
+        }
+
+        private static int ScaleInt(int value, float scale)
+        {
+            return (int)Math.Round(value * scale);
+        }
+
+        private static Size ScaleSize(Size size, float scale)
+        {
+            if (size.IsEmpty)
+                return size;
+            return new Size(ScaleInt(size.Width, scale), ScaleInt(size.Height, scale));
+        }
+
+        private static Padding ScalePadding(Padding padding, float scale)
+        {
+            if (padding.All == 0)
+                return padding;
+            return new Padding(
+                ScaleInt(padding.Left, scale),
+                ScaleInt(padding.Top, scale),
+                ScaleInt(padding.Right, scale),
+                ScaleInt(padding.Bottom, scale));
+        }
+
+        private static void SuspendTree(Control control)
+        {
+            control.SuspendLayout();
+            for (int i = 0; i < control.Controls.Count; i++)
+                SuspendTree(control.Controls[i]);
+        }
+
+        private static void ResumeTree(Control control)
+        {
+            for (int i = 0; i < control.Controls.Count; i++)
+                ResumeTree(control.Controls[i]);
+            control.ResumeLayout(false);
+        }
+
+        private static bool HasInternalChildren(Control control)
+        {
+            return control is NumericUpDown || control is ComboBox || control is TextBoxBase ||
+                control is ListView || control is DataGridView || control is ButtonBase || control is Label;
+        }
+
+        private static void ScaleTree(Control control, float scale)
+        {
+            TableLayoutPanel table = control as TableLayoutPanel;
+            if (table != null)
+            {
+                for (int i = 0; i < table.ColumnStyles.Count; i++)
+                {
+                    ColumnStyle column = table.ColumnStyles[i];
+                    if (column.SizeType == SizeType.Absolute)
+                        column.Width *= scale;
+                }
+                for (int i = 0; i < table.RowStyles.Count; i++)
+                {
+                    RowStyle row = table.RowStyles[i];
+                    if (row.SizeType == SizeType.Absolute)
+                        row.Height *= scale;
+                }
+            }
+
+            control.Padding = ScalePadding(control.Padding, scale);
+            Form form = control as Form;
+            if (form != null)
+            {
+                form.ClientSize = ScaleSize(form.ClientSize, scale);
+                if (!form.MinimumSize.IsEmpty)
+                    form.MinimumSize = ScaleSize(form.MinimumSize, scale);
+                if (!form.MaximumSize.IsEmpty)
+                    form.MaximumSize = ScaleSize(form.MaximumSize, scale);
+            }
+            else
+            {
+                control.Margin = ScalePadding(control.Margin, scale);
+                if (!control.MinimumSize.IsEmpty)
+                    control.MinimumSize = ScaleSize(control.MinimumSize, scale);
+                if (!control.MaximumSize.IsEmpty)
+                    control.MaximumSize = ScaleSize(control.MaximumSize, scale);
+                ScaleControlBounds(control, scale);
+                ScaleSpecialMetrics(control, scale);
+            }
+
+            if (!HasInternalChildren(control))
+            {
+                for (int i = 0; i < control.Controls.Count; i++)
+                    ScaleTree(control.Controls[i], scale);
+            }
+        }
+
+        private static void ScaleControlBounds(Control control, float scale)
+        {
+            if (control is TabPage || control.Dock == DockStyle.Fill)
+                return;
+            if (control.Dock == DockStyle.Top || control.Dock == DockStyle.Bottom)
+            {
+                control.Height = ScaleInt(control.Height, scale);
+                return;
+            }
+            if (control.Dock == DockStyle.Left || control.Dock == DockStyle.Right)
+            {
+                control.Width = ScaleInt(control.Width, scale);
+                return;
+            }
+            if (control.AutoSize)
+            {
+                control.Location = new Point(ScaleInt(control.Left, scale), ScaleInt(control.Top, scale));
+                TextBoxBase text = control as TextBoxBase;
+                if (text != null)
+                    text.Width = ScaleInt(text.Width, scale);
+                return;
+            }
+            control.Bounds = new Rectangle(
+                ScaleInt(control.Left, scale),
+                ScaleInt(control.Top, scale),
+                ScaleInt(control.Width, scale),
+                ScaleInt(control.Height, scale));
+        }
+
+        private static void ScaleSpecialMetrics(Control control, float scale)
+        {
+            ListView list = control as ListView;
+            if (list != null)
+            {
+                for (int i = 0; i < list.Columns.Count; i++)
+                    list.Columns[i].Width = ScaleInt(list.Columns[i].Width, scale);
+                return;
+            }
+            DataGridView grid = control as DataGridView;
+            if (grid != null)
+            {
+                if (grid.ColumnHeadersHeight > 0 &&
+                    grid.ColumnHeadersHeightSizeMode != DataGridViewColumnHeadersHeightSizeMode.AutoSize)
+                    grid.ColumnHeadersHeight = ScaleInt(grid.ColumnHeadersHeight, scale);
+                if (grid.AutoSizeColumnsMode == DataGridViewAutoSizeColumnsMode.None)
+                {
+                    for (int i = 0; i < grid.Columns.Count; i++)
+                    {
+                        DataGridViewColumn column = grid.Columns[i];
+                        if (column.Width > 0)
+                            column.Width = ScaleInt(column.Width, scale);
+                    }
+                }
+            }
+        }
+    }
+
     internal sealed class CharacterFields
     {
         public NumericUpDown Level;
@@ -78,7 +303,7 @@ namespace R2Trainer
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "1.2.0";
+        private const string AppVersion = "1.2.1";
 
         private sealed class PreparedLoadout
         {
@@ -150,8 +375,25 @@ namespace R2Trainer
 
         public MainForm()
         {
+            SuspendLayout();
+            DpiLayout.PrepareForm(this);
             BuildUi();
+            ResumeLayout(false);
+            PerformLayout();
+            Load += delegate { DpiLayout.ApplyToForm(this); };
             Load += MainForm_Load;
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            ApplyDpiColumnLayout();
+        }
+
+        private void ApplyDpiColumnLayout()
+        {
+            ResizeIssueColumns();
+            ResizeBackupColumns();
         }
 
         private void BuildUi()
@@ -161,7 +403,6 @@ namespace R2Trainer
             ClientSize = new Size(860, 650);
             MinimumSize = new Size(780, 560);
             Font = new Font("Microsoft YaHei UI", 9F);
-            AutoScaleMode = AutoScaleMode.Dpi;
 
             TableLayoutPanel shell = new TableLayoutPanel();
             shell.Dock = DockStyle.Fill;
@@ -172,67 +413,87 @@ namespace R2Trainer
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 54F));
             Controls.Add(shell);
 
-            Panel top = new Panel();
+            TableLayoutPanel top = new TableLayoutPanel();
             top.Dock = DockStyle.Fill;
-            top.Padding = new Padding(10, 8, 10, 4);
+            top.Margin = new Padding(0);
+            top.Padding = new Padding(10, 8, 20, 1);
+            top.ColumnCount = 3;
+            top.RowCount = 3;
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70F));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105F));
+            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 29F));
             shell.Controls.Add(top, 0, 0);
 
             Label gameLabel = new Label();
             gameLabel.Text = "游戏目录";
-            gameLabel.AutoSize = true;
-            gameLabel.Location = new Point(10, 14);
-            top.Controls.Add(gameLabel);
+            gameLabel.AutoSize = false;
+            gameLabel.Dock = DockStyle.Fill;
+            gameLabel.TextAlign = ContentAlignment.MiddleLeft;
+            gameLabel.Margin = new Padding(0, 3, 0, 3);
+            top.Controls.Add(gameLabel, 0, 0);
 
             txtGameDir = new TextBox();
-            txtGameDir.Location = new Point(80, 11);
-            txtGameDir.Width = 645;
-            txtGameDir.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
-            top.Controls.Add(txtGameDir);
+            txtGameDir.Dock = DockStyle.Fill;
+            txtGameDir.Margin = new Padding(0, 4, 10, 4);
+            top.Controls.Add(txtGameDir, 1, 0);
 
             Button browse = new Button();
             browse.Text = "浏览...";
-            browse.Location = new Point(735, 9);
-            browse.Width = 105;
-            browse.Height = 27;
-            browse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            browse.Dock = DockStyle.Fill;
+            browse.Margin = new Padding(0, 2, 0, 3);
             browse.Click += Browse_Click;
-            top.Controls.Add(browse);
+            top.Controls.Add(browse, 2, 0);
 
             Label saveLabel = new Label();
             saveLabel.Text = "存档槽";
-            saveLabel.AutoSize = true;
-            saveLabel.Location = new Point(10, 51);
-            top.Controls.Add(saveLabel);
+            saveLabel.AutoSize = false;
+            saveLabel.Dock = DockStyle.Fill;
+            saveLabel.TextAlign = ContentAlignment.MiddleLeft;
+            saveLabel.Margin = new Padding(0, 3, 0, 3);
+            top.Controls.Add(saveLabel, 0, 1);
 
             cmbSave = new ComboBox();
             cmbSave.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbSave.Location = new Point(80, 48);
-            cmbSave.Width = 645;
-            cmbSave.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
+            cmbSave.Dock = DockStyle.Fill;
+            cmbSave.Margin = new Padding(0, 6, 10, 6);
             cmbSave.SelectedIndexChanged += SaveSlot_Changed;
-            top.Controls.Add(cmbSave);
+            top.Controls.Add(cmbSave, 1, 1);
 
             btnReload = new Button();
             btnReload.Text = "重新读取";
-            btnReload.Location = new Point(735, 46);
-            btnReload.Width = 105;
-            btnReload.Height = 27;
-            btnReload.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnReload.Dock = DockStyle.Fill;
+            btnReload.Margin = new Padding(0, 3, 0, 6);
             btnReload.Click += Reload_Click;
-            top.Controls.Add(btnReload);
+            top.Controls.Add(btnReload, 2, 1);
+
+            TableLayoutPanel statusRow = new TableLayoutPanel();
+            statusRow.Dock = DockStyle.Fill;
+            statusRow.Margin = new Padding(0);
+            statusRow.ColumnCount = 2;
+            statusRow.RowCount = 1;
+            statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55F));
+            statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45F));
+            top.Controls.Add(statusRow, 0, 2);
+            top.SetColumnSpan(statusRow, 3);
 
             lblSaveState = new Label();
             lblSaveState.Text = "尚未读取存档";
-            lblSaveState.AutoSize = true;
-            lblSaveState.Location = new Point(10, 82);
-            top.Controls.Add(lblSaveState);
+            lblSaveState.AutoSize = false;
+            lblSaveState.Dock = DockStyle.Fill;
+            lblSaveState.TextAlign = ContentAlignment.MiddleLeft;
+            lblSaveState.Margin = new Padding(0, 4, 10, 2);
+            statusRow.Controls.Add(lblSaveState, 0, 0);
 
             lblRunState = new Label();
             lblRunState.Text = "";
-            lblRunState.AutoSize = true;
-            lblRunState.Location = new Point(490, 82);
-            lblRunState.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            top.Controls.Add(lblRunState);
+            lblRunState.AutoSize = false;
+            lblRunState.Dock = DockStyle.Fill;
+            lblRunState.TextAlign = ContentAlignment.MiddleLeft;
+            lblRunState.Margin = new Padding(20, 4, 0, 2);
+            statusRow.Controls.Add(lblRunState, 1, 0);
 
             tabs = new TabControl();
             tabs.Dock = DockStyle.Fill;
@@ -267,34 +528,40 @@ namespace R2Trainer
             BuildHistoryTab(historyTab);
             tabs.SelectedIndexChanged += delegate { RefreshProgressAndCheckup(); };
 
-            Panel bottom = new Panel();
+            TableLayoutPanel bottom = new TableLayoutPanel();
             bottom.Dock = DockStyle.Fill;
             bottom.Padding = new Padding(10, 8, 10, 8);
+            bottom.Margin = new Padding(0);
+            bottom.ColumnCount = 4;
+            bottom.RowCount = 1;
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 5F));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115F));
+            bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             shell.Controls.Add(bottom, 0, 2);
 
             Label warning = new Label();
             warning.Text = "写入前请关闭游戏；程序会自动生成 .bak 与历史快照。";
-            warning.AutoSize = true;
-            warning.Location = new Point(10, 18);
-            bottom.Controls.Add(warning);
+            warning.AutoSize = false;
+            warning.Dock = DockStyle.Fill;
+            warning.TextAlign = ContentAlignment.MiddleLeft;
+            warning.Margin = new Padding(0, 4, 10, 4);
+            bottom.Controls.Add(warning, 0, 0);
 
             btnUndo = new Button();
             btnUndo.Text = "撤销上次备份";
-            btnUndo.Width = 115;
-            btnUndo.Height = 30;
-            btnUndo.Location = new Point(615, 12);
-            btnUndo.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnUndo.Dock = DockStyle.Fill;
+            btnUndo.Margin = new Padding(0, 4, 0, 4);
             btnUndo.Click += Undo_Click;
-            bottom.Controls.Add(btnUndo);
+            bottom.Controls.Add(btnUndo, 1, 0);
 
             btnApply = new Button();
             btnApply.Text = "应用并保存";
-            btnApply.Width = 115;
-            btnApply.Height = 30;
-            btnApply.Location = new Point(735, 12);
-            btnApply.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnApply.Dock = DockStyle.Fill;
+            btnApply.Margin = new Padding(0, 4, 0, 4);
             btnApply.Click += Apply_Click;
-            bottom.Controls.Add(btnApply);
+            bottom.Controls.Add(btnApply, 3, 0);
 
             processTimer = new Timer();
             processTimer.Interval = 1500;
@@ -356,6 +623,7 @@ namespace R2Trainer
 
             FlowLayoutPanel row = new FlowLayoutPanel();
             row.Dock = DockStyle.Fill;
+            row.Margin = new Padding(0);
             row.WrapContents = false;
             row.Padding = new Padding(0);
             layout.Controls.Add(row, 0, 0);
@@ -500,6 +768,7 @@ namespace R2Trainer
         {
             FlowLayoutPanel layout = new FlowLayoutPanel();
             layout.Dock = DockStyle.Fill;
+            layout.Margin = new Padding(0);
             layout.Padding = new Padding(12);
             layout.WrapContents = true;
             box.Controls.Add(layout);
@@ -624,6 +893,7 @@ namespace R2Trainer
 
             FlowLayoutPanel row = new FlowLayoutPanel();
             row.Dock = DockStyle.Fill;
+            row.Margin = new Padding(0);
             row.WrapContents = false;
             row.Padding = new Padding(0);
             layout.Controls.Add(row, 0, 0);
@@ -911,6 +1181,7 @@ namespace R2Trainer
 
             FlowLayoutPanel row1 = new FlowLayoutPanel();
             row1.Dock = DockStyle.Fill;
+            row1.Margin = new Padding(0);
             row1.WrapContents = false;
             row1.Padding = new Padding(0);
             layout.Controls.Add(row1, 0, 0);
@@ -954,6 +1225,7 @@ namespace R2Trainer
 
             FlowLayoutPanel row2 = new FlowLayoutPanel();
             row2.Dock = DockStyle.Fill;
+            row2.Margin = new Padding(0);
             row2.WrapContents = false;
             row2.Padding = new Padding(0);
             layout.Controls.Add(row2, 0, 1);
@@ -1272,9 +1544,16 @@ namespace R2Trainer
             DataGridViewTextBoxColumn column = new DataGridViewTextBoxColumn();
             column.HeaderText = header;
             column.Width = width;
+            column.Tag = width;
             column.ReadOnly = readOnly;
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
             gridCombat.Columns.Add(column);
+        }
+
+        private static void AddTaggedListColumn(ListView list, string header, int width)
+        {
+            ColumnHeader column = list.Columns.Add(header, width);
+            column.Tag = width;
         }
 
         private void BuildStoryTab(TabPage page)
@@ -1319,6 +1598,7 @@ namespace R2Trainer
                 int col = i / 7;
                 FlowLayoutPanel cell = new FlowLayoutPanel();
                 cell.Dock = DockStyle.Fill;
+                cell.Margin = new Padding(0);
                 cell.WrapContents = false;
                 cell.Padding = new Padding(0);
                 root.Controls.Add(cell, col, row);
@@ -1409,15 +1689,16 @@ namespace R2Trainer
             lvIssues.GridLines = true;
             lvIssues.HideSelection = false;
             lvIssues.MultiSelect = false;
-            lvIssues.Columns.Add("角色 · 项目", 330);
-            lvIssues.Columns.Add("当前值", 80);
-            lvIssues.Columns.Add("建议值", 100);
-            lvIssues.Columns.Add("处理", 84);
+            AddTaggedListColumn(lvIssues, "角色 · 项目", 330);
+            AddTaggedListColumn(lvIssues, "当前值", 80);
+            AddTaggedListColumn(lvIssues, "建议值", 100);
+            AddTaggedListColumn(lvIssues, "处理", 84);
             lvIssues.Resize += delegate { ResizeIssueColumns(); };
             layout.Controls.Add(lvIssues, 0, 1);
 
             FlowLayoutPanel actions = new FlowLayoutPanel();
             actions.Dock = DockStyle.Fill;
+            actions.Margin = new Padding(0);
             actions.WrapContents = false;
             actions.Padding = new Padding(0, 4, 0, 0);
             layout.Controls.Add(actions, 0, 2);
@@ -1450,10 +1731,11 @@ namespace R2Trainer
             if (lvIssues == null || lvIssues.Columns.Count < 4)
                 return;
             int other = lvIssues.Columns[1].Width + lvIssues.Columns[2].Width + lvIssues.Columns[3].Width
-                + SystemInformation.VerticalScrollBarWidth + 8;
+                + SystemInformation.VerticalScrollBarWidth + DpiLayout.ScaleLogical(lvIssues, 8);
             int width = lvIssues.ClientSize.Width - other;
-            if (width < 220)
-                width = 220;
+            int minimum = DpiLayout.ScaleLogical(lvIssues, 220);
+            if (width < minimum)
+                width = minimum;
             lvIssues.Columns[0].Width = width;
         }
 
@@ -1785,7 +2067,6 @@ namespace R2Trainer
             Panel listTop = new Panel();
             listTop.Dock = DockStyle.Top;
             listTop.Height = 42;
-            listBox.Controls.Add(listTop);
 
             gridVars = new DataGridView();
             gridVars.Dock = DockStyle.Fill;
@@ -1811,6 +2092,7 @@ namespace R2Trainer
             list.Click += delegate { RefreshVariableGrid(); };
             list.Location = new Point(8, 5);
             listTop.Controls.Add(list);
+            listBox.Controls.Add(listTop);
         }
 
         private void BuildHistoryTab(TabPage page)
@@ -1838,10 +2120,10 @@ namespace R2Trainer
             lvBackups.MultiSelect = false;
             lvBackups.HideSelection = false;
             lvBackups.GridLines = true;
-            lvBackups.Columns.Add("时间", 150);
-            lvBackups.Columns.Add("类型", 58);
-            lvBackups.Columns.Add("大小", 72);
-            lvBackups.Columns.Add("备注", 340);
+            AddTaggedListColumn(lvBackups, "时间", 150);
+            AddTaggedListColumn(lvBackups, "类型", 58);
+            AddTaggedListColumn(lvBackups, "大小", 72);
+            AddTaggedListColumn(lvBackups, "备注", 340);
             lvBackups.SelectedIndexChanged += BackupSelection_Changed;
             lvBackups.Resize += delegate { ResizeBackupColumns(); };
             root.Controls.Add(lvBackups, 0, 1);
@@ -1882,6 +2164,7 @@ namespace R2Trainer
 
             FlowLayoutPanel actions = new FlowLayoutPanel();
             actions.Dock = DockStyle.Fill;
+            actions.Margin = new Padding(0);
             actions.WrapContents = false;
             actions.Padding = new Padding(0, 4, 0, 0);
             root.Controls.Add(actions, 0, 3);
@@ -1910,9 +2193,10 @@ namespace R2Trainer
                 - lvBackups.Columns[1].Width
                 - lvBackups.Columns[2].Width
                 - SystemInformation.VerticalScrollBarWidth
-                - 8;
-            if (width < 120)
-                width = 120;
+                - DpiLayout.ScaleLogical(lvBackups, 8);
+            int minimum = DpiLayout.ScaleLogical(lvBackups, 120);
+            if (width < minimum)
+                width = minimum;
             lvBackups.Columns[3].Width = width;
         }
 
@@ -2700,8 +2984,12 @@ namespace R2Trainer
 
     internal sealed class ChangePreviewDialog : Form
     {
+        private ListView changeList;
+
         public ChangePreviewDialog(string savePath, IList<FieldChange> changes)
         {
+            SuspendLayout();
+            DpiLayout.PrepareForm(this);
             Text = "确认写入 — 改动预览";
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(600, 452);
@@ -2710,7 +2998,6 @@ namespace R2Trainer
             MaximizeBox = false;
             ShowInTaskbar = false;
             Font = new Font("Microsoft YaHei UI", 9F);
-            AutoScaleMode = AutoScaleMode.Dpi;
 
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
@@ -2728,15 +3015,19 @@ namespace R2Trainer
             root.Controls.Add(info, 0, 0);
 
             ListView list = new ListView();
+            changeList = list;
             list.Dock = DockStyle.Fill;
             list.View = View.Details;
             list.FullRowSelect = true;
             list.GridLines = true;
             list.HideSelection = false;
             list.MultiSelect = false;
-            list.Columns.Add("项目", 320);
-            list.Columns.Add("原值", 100);
-            list.Columns.Add("新值", 100);
+            ColumnHeader projectColumn = list.Columns.Add("项目", 320);
+            projectColumn.Tag = 320;
+            ColumnHeader oldColumn = list.Columns.Add("原值", 100);
+            oldColumn.Tag = 100;
+            ColumnHeader newColumn = list.Columns.Add("新值", 100);
+            newColumn.Tag = 100;
             for (int i = 0; i < changes.Count; i++)
             {
                 FieldChange change = changes[i];
@@ -2749,6 +3040,7 @@ namespace R2Trainer
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.Dock = DockStyle.Fill;
+            buttons.Margin = new Padding(0);
             buttons.FlowDirection = FlowDirection.RightToLeft;
             buttons.WrapContents = false;
             buttons.Padding = new Padding(0, 4, 0, 0);
@@ -2770,6 +3062,9 @@ namespace R2Trainer
 
             AcceptButton = ok;
             CancelButton = cancel;
+            ResumeLayout(false);
+            PerformLayout();
+            Load += delegate { DpiLayout.ApplyToForm(this); };
         }
     }
 
@@ -2777,53 +3072,64 @@ namespace R2Trainer
     {
         public static string Ask(IWin32Window owner, string title, string prompt, string initial)
         {
-            using (Form form = new Form())
+            TextBox text;
+            using (Form form = CreateForm(title, prompt, initial, out text))
             {
-                form.Text = title;
-                form.StartPosition = FormStartPosition.CenterParent;
-                form.ClientSize = new Size(420, 132);
-                form.FormBorderStyle = FormBorderStyle.FixedDialog;
-                form.MinimizeBox = false;
-                form.MaximizeBox = false;
-                form.ShowInTaskbar = false;
-                form.Font = new Font("Microsoft YaHei UI", 9F);
-                form.AutoScaleMode = AutoScaleMode.Dpi;
-
-                Label label = new Label();
-                label.Text = prompt;
-                label.AutoSize = true;
-                label.Location = new Point(14, 14);
-                form.Controls.Add(label);
-
-                TextBox text = new TextBox();
-                text.Location = new Point(14, 44);
-                text.Width = 390;
-                text.MaxLength = 120;
-                text.Text = initial ?? String.Empty;
-                form.Controls.Add(text);
-
-                Button ok = new Button();
-                ok.Text = "确定";
-                ok.Width = 84;
-                ok.Height = 28;
-                ok.Location = new Point(224, 90);
-                ok.DialogResult = DialogResult.OK;
-                form.Controls.Add(ok);
-
-                Button cancel = new Button();
-                cancel.Text = "取消";
-                cancel.Width = 84;
-                cancel.Height = 28;
-                cancel.Location = new Point(320, 90);
-                cancel.DialogResult = DialogResult.Cancel;
-                form.Controls.Add(cancel);
-
-                form.AcceptButton = ok;
-                form.CancelButton = cancel;
                 if (form.ShowDialog(owner) != DialogResult.OK)
                     return null;
                 return text.Text.Trim();
             }
+        }
+
+        internal static Form CreateForm(string title, string prompt, string initial, out TextBox text)
+        {
+            Form form = new Form();
+            form.SuspendLayout();
+            DpiLayout.PrepareForm(form);
+            form.Text = title;
+            form.StartPosition = FormStartPosition.CenterParent;
+            form.Font = new Font("Microsoft YaHei UI", 9F);
+            form.ClientSize = new Size(420, 132);
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MinimizeBox = false;
+            form.MaximizeBox = false;
+            form.ShowInTaskbar = false;
+
+            Label label = new Label();
+            label.Text = prompt;
+            label.AutoSize = true;
+            label.Location = new Point(14, 14);
+            form.Controls.Add(label);
+
+            text = new TextBox();
+            text.Location = new Point(14, 44);
+            text.Width = 390;
+            text.MaxLength = 120;
+            text.Text = initial ?? String.Empty;
+            form.Controls.Add(text);
+
+            Button ok = new Button();
+            ok.Text = "确定";
+            ok.Width = 84;
+            ok.Height = 28;
+            ok.Location = new Point(224, 90);
+            ok.DialogResult = DialogResult.OK;
+            form.Controls.Add(ok);
+
+            Button cancel = new Button();
+            cancel.Text = "取消";
+            cancel.Width = 84;
+            cancel.Height = 28;
+            cancel.Location = new Point(320, 90);
+            cancel.DialogResult = DialogResult.Cancel;
+            form.Controls.Add(cancel);
+
+            form.AcceptButton = ok;
+            form.CancelButton = cancel;
+            form.ResumeLayout(false);
+            form.PerformLayout();
+            form.Load += delegate { DpiLayout.ApplyToForm(form); };
+            return form;
         }
     }
 

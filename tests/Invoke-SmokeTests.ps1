@@ -130,6 +130,43 @@ try {
         throw "界面烟雾测试失败：$($uiOutput -join [Environment]::NewLine)"
     }
 
+    $dpiSmokeExe = Join-Path $buildDir 'R2DpiSmoke.exe'
+    $dpiSmokeArgs = @(
+        '/nologo',
+        '/codepage:65001',
+        '/target:winexe',
+        '/platform:anycpu',
+        '/main:R2Trainer.Tests.DpiSmoke',
+        "/out:$dpiSmokeExe",
+        '/r:System.dll',
+        '/r:System.Core.dll',
+        '/r:System.Drawing.dll',
+        '/r:System.Windows.Forms.dll',
+        "/win32manifest:$(Join-Path $projectRoot 'src\app.manifest')",
+        (Join-Path $projectRoot 'src\R2SaveFile.cs'),
+        (Join-Path $projectRoot 'src\R2SaveWriter.cs'),
+        (Join-Path $projectRoot 'src\R2GameRules.cs'),
+        (Join-Path $projectRoot 'src\R2BackupHistory.cs'),
+        (Join-Path $projectRoot 'src\R2Equipment.cs'),
+        (Join-Path $projectRoot 'src\R2Diagnostics.cs'),
+        (Join-Path $projectRoot 'src\R2Progress.cs'),
+        (Join-Path $projectRoot 'src\R2StoryItems.cs'),
+        (Join-Path $projectRoot 'src\R2Trainer.cs'),
+        (Join-Path $PSScriptRoot 'R2DpiSmoke.cs')
+    )
+    & $frameworkCompiler @dpiSmokeArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw 'DPI 界面烟雾测试编译失败。'
+    }
+    $dpiResult = Join-Path $tempRoot 'dpi-smoke.txt'
+    $dpiShots = Join-Path $tempRoot 'dpi-shot'
+    $dpiArguments = '"{0}" "{1}" "{2}" "{3}"' -f $gameDir, $savePath, $dpiShots, $dpiResult
+    $dpiProcess = Start-Process -FilePath $dpiSmokeExe -ArgumentList $dpiArguments -PassThru -Wait
+    $dpiText = if (Test-Path -LiteralPath $dpiResult) { Get-Content -LiteralPath $dpiResult -Raw } else { '' }
+    if ($dpiProcess.ExitCode -ne 0 -or $dpiText -notmatch '(?m)^dpi\.layout=OK\r?$') {
+        throw "DPI 界面烟雾测试失败：$dpiText"
+    }
+
     $featureExe = Join-Path $buildDir 'R2FeatureTests.exe'
     $featureArgs = @(
         '/nologo',
@@ -167,6 +204,7 @@ try {
 
     Write-Output 'save.selftest=OK'
     Write-Output 'ui.load=OK'
+    Write-Output 'dpi.layout=OK'
     Write-Output 'features=OK'
     Write-Output 'original.unchanged=OK'
 }

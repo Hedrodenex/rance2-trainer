@@ -2,12 +2,13 @@
 
 `Rance2 Save Trainer` 是面向 xsystem35（System 3.5）版 1990 年原版《兰斯2》的离线存档修改器。
 
-当前版本：`1.2.0`  
-发布文件名：`Rance2Trainer-v1.2.0.zip`
+当前版本：`1.2.1`
+
+发布文件名：`Rance2Trainer-v1.2.1.zip`
 
 ## 下载
 
-请从 [GitHub Releases](https://github.com/Hedrodenex/rance2-trainer/releases/latest) 下载 `Rance2Trainer-v1.2.0.zip` 及同名 `.sha256` 校验文件。
+请从 [GitHub Releases](https://github.com/Hedrodenex/rance2-trainer/releases/latest) 下载 `Rance2Trainer-v1.2.1.zip` 及同名 `.sha256` 校验文件。
 
 ## 运行要求
 
@@ -88,8 +89,8 @@
 下载后请将压缩包与同名 `.sha256` 文件放在同一目录，在 PowerShell 中核对：
 
 ```powershell
-Get-FileHash .\Rance2Trainer-v1.2.0.zip -Algorithm SHA256
-Get-Content .\Rance2Trainer-v1.2.0.zip.sha256
+Get-FileHash .\Rance2Trainer-v1.2.1.zip -Algorithm SHA256
+Get-Content .\Rance2Trainer-v1.2.1.zip.sha256
 ```
 
 两者显示的 SHA-256 应完全一致。解压后可用包内的 `SHA256SUMS.txt` 核对各个发布文件。
