@@ -42,9 +42,10 @@ namespace R2Trainer
                         File.Copy(args[0], temp, true);
                         SaveFile working = SaveFile.Load(temp);
                         int originalMoney = working.Get(GameVars.Money);
+                        byte[] originalBytes = working.ToArray();
                         working.Set(GameVars.Money, 60000);
                         working.Set(GameVars.Characters[0].Hp, 28);
-                        string backup = SaveWriter.Write(working, temp);
+                        string backup = SaveWriter.Write(working, temp, originalBytes);
                         SaveFile reloaded = SaveFile.Load(temp);
                         if (reloaded.Get(GameVars.Money) != 60000)
                             throw new InvalidDataException("写回后金钱校验失败。");

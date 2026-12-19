@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -301,6 +300,13 @@ namespace R2Trainer
         public NumericUpDown Exp;
     }
 
+    internal enum UnsavedChangesDecision
+    {
+        Cancel,
+        Discard,
+        Save
+    }
+
     internal sealed class MainForm : Form
     {
         private const string AppVersion = "1.2.1";
@@ -320,6 +326,7 @@ namespace R2Trainer
         private Button btnApply;
         private Button btnUndo;
         private Button btnReload;
+        private Button btnBrowse;
         private Timer processTimer;
 
         private NumericUpDown numMoney;
@@ -368,10 +375,13 @@ namespace R2Trainer
         private bool updatingStoryControls;
 
         private SaveFile save;
+        private byte[] loadedBytes;
         private string currentPath;
         private bool scanning;
         private string startupGameDir = String.Empty;
         private int startupTab;
+        private UnsavedChangesDecision? testUnsavedDecision;
+        private Func<bool> testSaveForUnsavedPrompt;
 
         public MainForm()
         {
@@ -382,6 +392,7 @@ namespace R2Trainer
             PerformLayout();
             Load += delegate { DpiLayout.ApplyToForm(this); };
             Load += MainForm_Load;
+            FormClosing += MainForm_FormClosing;
         }
 
         protected override void OnShown(EventArgs e)
@@ -440,12 +451,12 @@ namespace R2Trainer
             txtGameDir.Margin = new Padding(0, 4, 10, 4);
             top.Controls.Add(txtGameDir, 1, 0);
 
-            Button browse = new Button();
-            browse.Text = "浏览...";
-            browse.Dock = DockStyle.Fill;
-            browse.Margin = new Padding(0, 2, 0, 3);
-            browse.Click += Browse_Click;
-            top.Controls.Add(browse, 2, 0);
+            btnBrowse = new Button();
+            btnBrowse.Text = "浏览...";
+            btnBrowse.Dock = DockStyle.Fill;
+            btnBrowse.Margin = new Padding(0, 2, 0, 3);
+            btnBrowse.Click += Browse_Click;
+            top.Controls.Add(btnBrowse, 2, 0);
 
             Label saveLabel = new Label();
             saveLabel.Text = "存档槽";
@@ -2254,14 +2265,158 @@ namespace R2Trainer
             startupTab = tabIndex;
         }
 
+        private bool HasUnsavedChanges()
+        {
+            if (save == null || loadedBytes == null)
+                return false;
+            try
+            {
+                SaveFile proposed = save.Clone();
+                ApplyUiTo(proposed);
+                return !BytesEqual(proposed.ToArray(), loadedBytes);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        internal bool HasUnsavedChangesForTest()
+        {
+            return HasUnsavedChanges();
+        }
+
+        internal void SetUnsavedDecisionForTest(UnsavedChangesDecision decision)
+        {
+            testUnsavedDecision = decision;
+        }
+
+        internal void SetSaveForUnsavedPromptForTest(Func<bool> saveHandler)
+        {
+            testSaveForUnsavedPrompt = saveHandler;
+        }
+
+        private bool TryContinueAfterUnsavedPrompt(string action)
+        {
+            if (!HasUnsavedChanges())
+                return true;
+
+            bool allowSave = !IsGameRunning();
+            UnsavedChangesDecision decision =
+                AskUnsavedChangesDecision(action, allowSave);
+            if (decision == UnsavedChangesDecision.Cancel)
+                return false;
+            if (decision == UnsavedChangesDecision.Discard)
+                return true;
+
+            if (!allowSave)
+                return false;
+            Func<bool> testSave = testSaveForUnsavedPrompt;
+            if (testSave != null)
+            {
+                testSaveForUnsavedPrompt = null;
+                return testSave();
+            }
+            return TrySaveChanges();
+        }
+
+        private UnsavedChangesDecision AskUnsavedChangesDecision(
+            string action,
+            bool allowSave)
+        {
+            if (testUnsavedDecision.HasValue)
+            {
+                UnsavedChangesDecision testDecision = testUnsavedDecision.Value;
+                testUnsavedDecision = null;
+                if (!allowSave && testDecision == UnsavedChangesDecision.Save)
+                    return UnsavedChangesDecision.Cancel;
+                return testDecision;
+            }
+
+            if (allowSave)
+            {
+                DialogResult result = MessageBox.Show(
+                    this,
+                    "当前存档有未保存的改动。\r\n\r\n"
+                        + "选择“是”：先保存，再" + action + "。\r\n"
+                        + "选择“否”：放弃改动并" + action + "。\r\n"
+                        + "选择“取消”：留在当前界面。",
+                    "未保存改动",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button3);
+                if (result == DialogResult.Yes)
+                    return UnsavedChangesDecision.Save;
+                if (result == DialogResult.No)
+                    return UnsavedChangesDecision.Discard;
+                return UnsavedChangesDecision.Cancel;
+            }
+
+            DialogResult discard = MessageBox.Show(
+                this,
+                "当前存档有未保存的改动。继续" + action + "会丢弃这些改动。\r\n\r\n"
+                    + "是否放弃改动并继续？",
+                "未保存改动",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            return discard == DialogResult.Yes
+                ? UnsavedChangesDecision.Discard
+                : UnsavedChangesDecision.Cancel;
+        }
+
+        private void MainForm_FormClosing(
+            object sender,
+            FormClosingEventArgs e)
+        {
+            if (!TryContinueAfterUnsavedPrompt("关闭程序"))
+                e.Cancel = true;
+        }
+
+        private void RestoreCurrentSlotSelection()
+        {
+            if (String.IsNullOrEmpty(currentPath))
+                return;
+            scanning = true;
+            try
+            {
+                for (int index = 0; index < cmbSave.Items.Count; index++)
+                {
+                    SlotInfo slot = cmbSave.Items[index] as SlotInfo;
+                    if (slot != null && String.Equals(
+                        Path.GetFullPath(slot.Path),
+                        Path.GetFullPath(currentPath),
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        cmbSave.SelectedIndex = index;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                scanning = false;
+            }
+            SetState("已取消切换存档槽。");
+            UpdateProcessState();
+        }
+
         private void Browse_Click(object sender, EventArgs e)
         {
+            if (ProcessGuard.IsGameRunning())
+            {
+                SetState("游戏正在运行，不能切换游戏目录。");
+                UpdateProcessState();
+                return;
+            }
             using (FolderBrowserDialog dialog = new FolderBrowserDialog())
             {
                 dialog.Description = "选择包含 RANCE2.exe 和 .ALD 文件的游戏目录";
                 dialog.SelectedPath = txtGameDir.Text;
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
+                    if (!TryContinueAfterUnsavedPrompt("切换游戏目录"))
+                        return;
                     txtGameDir.Text = dialog.SelectedPath;
                     ScanSlots();
                 }
@@ -2272,6 +2427,12 @@ namespace R2Trainer
         {
             if (scanning)
                 return;
+            if (ProcessGuard.IsGameRunning())
+            {
+                SetState("游戏正在运行，不能扫描或重新加载存档。");
+                UpdateProcessState();
+                return;
+            }
             scanning = true;
             try
             {
@@ -2281,6 +2442,7 @@ namespace R2Trainer
                 {
                     SetState("请先选择包含 RANCE2.exe 的游戏目录。");
                     save = null;
+                    loadedBytes = null;
                     currentPath = null;
                     RefreshBackupList();
                     UpdateProcessState();
@@ -2290,6 +2452,7 @@ namespace R2Trainer
                 {
                     SetState("找不到游戏目录：" + directory);
                     save = null;
+                    loadedBytes = null;
                     currentPath = null;
                     RefreshBackupList();
                     UpdateProcessState();
@@ -2310,6 +2473,7 @@ namespace R2Trainer
                 {
                     SetState("目录中没有找到 [a-z]sleep.asd 存档。");
                     save = null;
+                    loadedBytes = null;
                     currentPath = null;
                     RefreshBackupList();
                     UpdateProcessState();
@@ -2327,12 +2491,20 @@ namespace R2Trainer
 
         private void SaveSlot_Changed(object sender, EventArgs e)
         {
-            if (!scanning)
-                LoadCurrentSave();
+            if (scanning)
+                return;
+            if (!TryContinueAfterUnsavedPrompt("切换存档槽"))
+            {
+                RestoreCurrentSlotSelection();
+                return;
+            }
+            LoadCurrentSave();
         }
 
         private void Reload_Click(object sender, EventArgs e)
         {
+            if (!TryContinueAfterUnsavedPrompt("重新读取存档"))
+                return;
             LoadCurrentSave();
         }
 
@@ -2341,10 +2513,17 @@ namespace R2Trainer
             SlotInfo slot = cmbSave.SelectedItem as SlotInfo;
             if (slot == null)
                 return;
+            if (ProcessGuard.IsGameRunning())
+            {
+                SetState("游戏正在运行，不能读取或重新读取存档。");
+                UpdateProcessState();
+                return;
+            }
 
             try
             {
                 save = SaveFile.Load(slot.Path);
+                loadedBytes = save.ToArray();
                 currentPath = slot.Path;
                 PopulateFields();
                 RefreshBackupList();
@@ -2354,6 +2533,7 @@ namespace R2Trainer
             catch (Exception ex)
             {
                 save = null;
+                loadedBytes = null;
                 currentPath = null;
                 SetState("读取失败：" + ex.Message);
                 RefreshBackupList();
@@ -2535,15 +2715,20 @@ namespace R2Trainer
 
         private void Apply_Click(object sender, EventArgs e)
         {
-            if (save == null || currentPath == null)
+            TrySaveChanges();
+        }
+
+        private bool TrySaveChanges()
+        {
+            if (save == null || currentPath == null || loadedBytes == null)
             {
                 MessageBox.Show(this, "请先读取存档。", "没有存档", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
             if (IsGameRunning())
             {
                 MessageBox.Show(this, "游戏正在运行，请先关闭游戏再写入存档。", "游戏未关闭", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
 
             for (int i = 0; i < GameVars.Characters.Length; i++)
@@ -2552,12 +2737,12 @@ namespace R2Trainer
                 if (fields.Hp.Value > fields.HpMax.Value)
                 {
                     MessageBox.Show(this, GameVars.Characters[i].Name + " 的当前 HP 大于上限。", "数值无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
+                    return false;
                 }
                 if (fields.Sp.Value > fields.SpMax.Value)
                 {
                     MessageBox.Show(this, GameVars.Characters[i].Name + " 的当前 SP 大于上限。", "数值无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
+                    return false;
                 }
             }
 
@@ -2570,24 +2755,26 @@ namespace R2Trainer
             catch (Exception ex)
             {
                 MessageBox.Show(this, ex.Message, "数值无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
 
             List<FieldChange> changes;
             try
             {
                 SaveFile onDisk = SaveFile.Load(currentPath);
+                if (!BytesEqual(onDisk.ToArray(), loadedBytes))
+                    throw new IOException("存档在加载后已被其他程序修改。请重新读取后再操作。");
                 changes = SaveDiff.Compute(onDisk, proposed, GameVars.GetFieldLabels());
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "读取当前存档失败：" + ex.Message, "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                MessageBox.Show(this, "读取或校验当前存档失败：" + ex.Message, "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
             if (changes.Count == 0)
             {
                 MessageBox.Show(this, "界面数值与当前存档一致，没有需要写入的改动。", "没有改动", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                return true;
             }
 
             List<string> riskyNames = new List<string>();
@@ -2606,29 +2793,31 @@ namespace R2Trainer
                     MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2);
                 if (storyAnswer != DialogResult.Yes)
-                    return;
+                    return false;
             }
 
             using (ChangePreviewDialog preview = new ChangePreviewDialog(currentPath, changes))
             {
                 if (preview.ShowDialog(this) != DialogResult.OK)
-                    return;
+                    return false;
             }
 
             try
             {
                 BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Auto, String.Empty);
-                save = proposed;
-                WriteSaveWithBackup();
+                WriteSaveWithBackup(proposed);
                 save = SaveFile.Load(currentPath);
+                loadedBytes = save.ToArray();
                 PopulateFields();
                 RefreshBackupList();
                 SetState("保存成功：" + Path.GetFileName(currentPath) + "（" + changes.Count + " 项改动；已创建 .bak 与历史快照）");
                 UpdateProcessState();
+                return true;
             }
             catch (Exception ex)
             {
                 MessageBox.Show(this, ex.Message, "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
         }
 
@@ -2684,14 +2873,14 @@ namespace R2Trainer
             return result;
         }
 
-        private void WriteSaveWithBackup()
+        private void WriteSaveWithBackup(SaveFile proposed)
         {
-            SaveWriter.Write(save, currentPath);
+            SaveWriter.Write(proposed, currentPath, loadedBytes);
         }
 
         private void Undo_Click(object sender, EventArgs e)
         {
-            if (currentPath == null)
+            if (currentPath == null || loadedBytes == null)
                 return;
             string backup = currentPath + ".bak";
             if (!File.Exists(backup))
@@ -2705,15 +2894,26 @@ namespace R2Trainer
                 return;
             }
 
-            if (MessageBox.Show(this, "用 .bak 备份覆盖当前存档？\r\n\r\n恢复前会把当前状态另存为历史快照。", "撤销修改", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            string undoMessage =
+                "用 .bak 备份覆盖当前存档？\r\n\r\n恢复前会把当前状态另存为历史快照。";
+            if (HasUnsavedChanges())
+                undoMessage += "\r\n\r\n当前界面有未保存改动，继续将丢弃这些改动。";
+            if (MessageBox.Show(
+                this,
+                undoMessage,
+                "撤销修改",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
 
             try
             {
                 SaveFile.ValidateFile(backup);
                 BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Auto, "撤销前自动备份");
-                File.Copy(backup, currentPath, true);
+                SaveWriter.RestoreBackup(currentPath, loadedBytes);
                 save = SaveFile.Load(currentPath);
+                loadedBytes = save.ToArray();
                 PopulateFields();
                 RefreshBackupList();
                 SetState("已从 .bak 恢复（恢复前状态已存入历史快照）。");
@@ -2798,8 +2998,9 @@ namespace R2Trainer
             bool hasSave = save != null && currentPath != null;
             txtBackupNote.Enabled = entry != null;
             btnSaveNote.Enabled = entry != null;
-            btnSnapshotNow.Enabled = hasSave;
-            btnRestoreSnapshot.Enabled = entry != null && hasSave && !IsGameRunning();
+            bool running = ProcessGuard.IsGameRunning();
+            btnSnapshotNow.Enabled = hasSave && !running;
+            btnRestoreSnapshot.Enabled = entry != null && hasSave && !running;
         }
 
         private void SaveBackupNote_Click(object sender, EventArgs e)
@@ -2824,9 +3025,15 @@ namespace R2Trainer
 
         private void SnapshotNow_Click(object sender, EventArgs e)
         {
-            if (currentPath == null || save == null)
+            if (currentPath == null || save == null || loadedBytes == null)
             {
                 MessageBox.Show(this, "请先读取存档。", "没有存档", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (IsGameRunning())
+            {
+                MessageBox.Show(this, "游戏正在运行，请先关闭游戏再创建快照。", "游戏未关闭", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                UpdateProcessState();
                 return;
             }
             string note = PromptDialog.Ask(this, "立即备份当前存档", "为这份快照写一个备注（可留空，例如“Boss 前”）：", String.Empty);
@@ -2871,18 +3078,23 @@ namespace R2Trainer
                     return;
                 }
                 string notePart = String.IsNullOrEmpty(entry.Note) ? String.Empty : "\r\n备注：" + entry.Note;
+                string dirtyPart = HasUnsavedChanges()
+                    ? "\r\n\r\n当前界面有未保存改动，继续将丢弃这些改动。"
+                    : String.Empty;
                 DialogResult answer = MessageBox.Show(this,
                     "将用以下快照覆盖当前存档：\r\n" + entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss") + "（" + entry.KindLabel + "）" + notePart +
-                    "\r\n\r\n恢复前会先把当前存档另存为新的自动快照，可再次回退。是否继续？",
+                    "\r\n\r\n恢复前会先把当前存档另存为新的自动快照，可再次回退。" + dirtyPart + "\r\n\r\n是否继续？",
                     "恢复快照",
                     MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question);
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
                 if (answer != DialogResult.Yes)
                     return;
 
                 BackupHistory.CreateSnapshot(currentPath, SnapshotKind.Auto, "恢复前自动备份");
-                SaveWriter.Write(snapshot, currentPath);
+                SaveWriter.Write(snapshot, currentPath, loadedBytes);
                 save = SaveFile.Load(currentPath);
+                loadedBytes = save.ToArray();
                 PopulateFields();
                 RefreshBackupList();
                 SetState("已恢复快照：" + entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss") + "（恢复前状态已另存为自动快照）。");
@@ -2896,8 +3108,13 @@ namespace R2Trainer
 
         private static bool FilesEqual(string leftPath, string rightPath)
         {
-            byte[] left = File.ReadAllBytes(leftPath);
-            byte[] right = File.ReadAllBytes(rightPath);
+            return BytesEqual(File.ReadAllBytes(leftPath), File.ReadAllBytes(rightPath));
+        }
+
+        private static bool BytesEqual(byte[] left, byte[] right)
+        {
+            if (left == null || right == null)
+                return false;
             if (left.Length != right.Length)
                 return false;
             for (int i = 0; i < left.Length; i++)
@@ -2923,38 +3140,29 @@ namespace R2Trainer
         private void UpdateProcessState()
         {
             bool running = IsGameRunning();
-            btnApply.Enabled = save != null && currentPath != null && !running;
-            lblRunState.Text = running ? "● 游戏运行中，禁止写入" : "● 游戏未运行";
+            bool hasSave = save != null && currentPath != null;
+            btnApply.Enabled = hasSave && !running;
+            if (cmbSave != null)
+                cmbSave.Enabled = !running;
+            if (btnBrowse != null)
+                btnBrowse.Enabled = !running;
+            if (btnReload != null)
+                btnReload.Enabled = !running;
+            if (btnUndo != null)
+                btnUndo.Enabled = !running;
+            lblRunState.Text = running ? "● 游戏运行中，禁止加载、备份与写入" : "● 游戏未运行";
             lblRunState.ForeColor = running ? Color.Firebrick : Color.ForestGreen;
             if (btnRestoreSnapshot != null)
             {
                 BackupEntry entry = SelectedBackup();
-                bool hasSave = save != null && currentPath != null;
-                btnSnapshotNow.Enabled = hasSave;
+                btnSnapshotNow.Enabled = hasSave && !running;
                 btnRestoreSnapshot.Enabled = entry != null && hasSave && !running;
             }
         }
 
         private bool IsGameRunning()
         {
-            Process[] processes = null;
-            try
-            {
-                processes = Process.GetProcessesByName("RANCE2");
-                return processes.Length > 0;
-            }
-            catch
-            {
-                return false;
-            }
-            finally
-            {
-                if (processes != null)
-                {
-                    for (int i = 0; i < processes.Length; i++)
-                        processes[i].Dispose();
-                }
-            }
+            return ProcessGuard.IsGameRunning();
         }
 
         private void SetState(string text)

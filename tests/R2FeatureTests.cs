@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 
 namespace R2Trainer.Tests
@@ -30,6 +31,10 @@ namespace R2Trainer.Tests
                 Console.WriteLine("save.diff=OK");
                 TestMalformedSave(tempRoot, args[1]);
                 Console.WriteLine("save.validation=OK");
+                TestProcessGuard();
+                Console.WriteLine("process.guard=OK");
+                TestWriterAndRestore(tempRoot, args[1]);
+                Console.WriteLine("writer.restore=OK");
                 TestBackupHistory(tempRoot, args[1]);
                 Console.WriteLine("backup.history=OK");
                 TestEquipmentCatalog();
@@ -227,16 +232,18 @@ namespace R2Trainer.Tests
             Assert(BackupHistory.GetBackupDirectory(save) == Path.Combine(Path.Combine(gameDir, "backups"), "asleep"), "backup directory layout");
 
             SaveFile firstState = SaveFile.Load(save);
+            byte[] firstOriginalBytes = firstState.ToArray();
             firstState.Set(GameVars.Money, 111);
-            SaveWriter.Write(firstState, save);
+            SaveWriter.Write(firstState, save, firstOriginalBytes);
 
             BackupEntry manual = BackupHistory.CreateSnapshot(save, SnapshotKind.Manual, "Boss 前");
             Assert(manual.Kind == SnapshotKind.Manual && manual.Note == "Boss 前", "manual snapshot with note");
             Assert(SaveFile.Load(manual.FilePath).Get(GameVars.Money) == 111, "manual snapshot content");
 
             SaveFile secondState = SaveFile.Load(save);
+            byte[] secondOriginalBytes = secondState.ToArray();
             secondState.Set(GameVars.Money, 222);
-            SaveWriter.Write(secondState, save);
+            SaveWriter.Write(secondState, save, secondOriginalBytes);
             BackupEntry auto = BackupHistory.CreateSnapshot(save, SnapshotKind.Auto, "第二次改动前");
             Assert(auto.Kind == SnapshotKind.Auto && auto.Note == "第二次改动前", "auto snapshot with note");
 
@@ -270,6 +277,120 @@ namespace R2Trainer.Tests
             Assert(manualCount == 1 && originalCount == 1, "manual and original snapshots must be kept");
             Assert(FindEntry(entries, original.FilePath) != null, "original snapshot file must remain");
             Assert(FindEntry(entries, manual.FilePath) != null, "manual snapshot file must remain");
+        }
+
+        private static void TestProcessGuard()
+        {
+            Assert(!ProcessGuard.IsProcessRunning("rance2_trainer_no_such_process"),
+                "missing process should not be reported as running");
+            Assert(!ProcessGuard.IsGameRunning(delegate { return new Process[0]; }),
+                "empty process list should not be reported as running");
+            Assert(ProcessGuard.IsGameRunning(delegate { throw new InvalidOperationException("simulated"); }),
+                "process lookup failure must fail closed");
+
+            Process current = Process.GetCurrentProcess();
+            Assert(ProcessGuard.IsGameRunning(delegate { return new[] { current }; }),
+                "non-empty process list must be reported as running");
+
+            bool blocked = false;
+            try
+            {
+                ProcessGuard.ThrowIfGameRunning(delegate { return true; });
+            }
+            catch (IOException)
+            {
+                blocked = true;
+            }
+            Assert(blocked, "running-game guard did not block");
+
+            bool allowed = false;
+            try
+            {
+                ProcessGuard.ThrowIfGameRunning(delegate { return false; });
+                allowed = true;
+            }
+            catch
+            {
+            }
+            Assert(allowed, "stopped-game guard blocked unexpectedly");
+        }
+
+        private static void TestWriterAndRestore(string tempRoot, string sourceSavePath)
+        {
+            string writerDir = Path.Combine(tempRoot, "writer");
+            Directory.CreateDirectory(writerDir);
+            string savePath = Path.Combine(writerDir, "asleep.asd");
+            File.Copy(sourceSavePath, savePath, true);
+
+            SaveFile original = SaveFile.Load(savePath);
+            byte[] originalBytes = original.ToArray();
+            SaveFile proposed = original.Clone();
+            proposed.Set(GameVars.Money, 4321);
+            SaveWriter.Write(proposed, savePath, originalBytes);
+
+            Assert(BytesEqual(File.ReadAllBytes(savePath), proposed.ToArray()),
+                "atomic write did not persist candidate bytes");
+            Assert(BytesEqual(File.ReadAllBytes(savePath + ".bak"), originalBytes),
+                "automatic backup did not preserve original bytes");
+            Assert(!File.Exists(savePath + ".tmp") && !File.Exists(savePath + ".bak.tmp"),
+                "normal write left temporary files");
+
+            byte[] staleExpected = File.ReadAllBytes(savePath);
+            SaveFile staleProposed = SaveFile.Load(savePath);
+            staleProposed.Set(GameVars.Money, 777);
+            SaveFile externalSave = SaveFile.Load(savePath);
+            externalSave.Set(GameVars.Money2, 999);
+            byte[] externalBytes = externalSave.ToArray();
+            File.WriteAllBytes(savePath, externalBytes);
+
+            ExpectIOException(delegate
+            {
+                SaveWriter.Write(staleProposed, savePath, staleExpected);
+            }, "external modification must block write");
+            Assert(BytesEqual(File.ReadAllBytes(savePath), externalBytes),
+                "rejected write modified the current save");
+
+            ExpectIOException(delegate
+            {
+                SaveWriter.RestoreBackup(savePath, staleExpected);
+            }, "stale restore baseline must be rejected");
+            Assert(BytesEqual(File.ReadAllBytes(savePath), externalBytes),
+                "rejected restore modified the current save");
+
+            SaveWriter.RestoreBackup(savePath, externalBytes);
+            Assert(BytesEqual(File.ReadAllBytes(savePath), originalBytes),
+                "restore did not write the .bak bytes");
+            Assert(BytesEqual(File.ReadAllBytes(savePath + ".bak"), originalBytes),
+                "restore changed the .bak file");
+            Assert(!File.Exists(savePath + ".restore.tmp") &&
+                !File.Exists(savePath + ".rollback.tmp"),
+                "restore left temporary files");
+        }
+
+        private static void ExpectIOException(Action action, string message)
+        {
+            bool threw = false;
+            try
+            {
+                action();
+            }
+            catch (IOException)
+            {
+                threw = true;
+            }
+            Assert(threw, message);
+        }
+
+        private static bool BytesEqual(byte[] left, byte[] right)
+        {
+            if (left == null || right == null || left.Length != right.Length)
+                return false;
+            for (int index = 0; index < left.Length; index++)
+            {
+                if (left[index] != right[index])
+                    return false;
+            }
+            return true;
         }
 
         private static void TestEquipmentCatalog()

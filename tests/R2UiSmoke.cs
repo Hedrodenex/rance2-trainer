@@ -246,6 +246,122 @@ namespace R2Trainer.Tests
                         throw new InvalidDataException("配装溢出失败时不应留下部分界面修改。");
                 }
 
+                string secondSlotPath = Path.Combine(args[0], "bsleep.asd");
+                File.Copy(expectedSave, secondSlotPath, true);
+                using (MainForm form = new MainForm())
+                {
+                    form.ConfigureStartup(args[0], 0);
+                    MethodInfo load = typeof(MainForm).GetMethod(
+                        "MainForm_Load",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    load.Invoke(form, new object[] { EventArgs.Empty, EventArgs.Empty });
+
+                    BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+                    CheckBox autoBattle = (CheckBox)typeof(MainForm)
+                        .GetField("chkAutoBattle", privateInstance)
+                        .GetValue(form);
+                    DataGridView dirtyGrid = (DataGridView)typeof(MainForm)
+                        .GetField("gridCombat", privateInstance)
+                        .GetValue(form);
+                    ComboBox saveSlots = (ComboBox)typeof(MainForm)
+                        .GetField("cmbSave", privateInstance)
+                        .GetValue(form);
+                    MethodInfo reload = typeof(MainForm).GetMethod(
+                        "Reload_Click",
+                        privateInstance);
+                    if (autoBattle == null || dirtyGrid == null ||
+                        saveSlots == null || saveSlots.Items.Count != 2 ||
+                        reload == null)
+                        throw new MissingMemberException("MainForm", "未保存改动测试控件");
+
+                    if (form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("刚加载存档时不应有未保存改动。");
+                    autoBattle.Checked = true;
+                    if (!form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("修改控件后没有识别出未保存改动。");
+                    autoBattle.Checked = false;
+                    if (form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("恢复原值后仍错误保留未保存状态。");
+                    object originalCell = dirtyGrid.Rows[0].Cells[1].Value;
+                    dirtyGrid.Rows[0].Cells[1].Value = "invalid";
+                    if (!form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("非法输入没有按未保存草稿处理。");
+                    dirtyGrid.Rows[0].Cells[1].Value = originalCell;
+                    if (form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("恢复非法输入后仍保留未保存状态。");
+
+                    autoBattle.Checked = true;
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Cancel);
+                    saveSlots.SelectedIndex = 1;
+                    if (saveSlots.SelectedIndex != 0 ||
+                        !form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("取消槽位切换后没有恢复旧槽位和草稿。");
+
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Discard);
+                    saveSlots.SelectedIndex = 1;
+                    if (saveSlots.SelectedIndex != 1 ||
+                        form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("放弃改动后没有完成槽位切换。");
+                    saveSlots.SelectedIndex = 0;
+
+                    autoBattle.Checked = true;
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Cancel);
+                    reload.Invoke(form, new object[] { null, EventArgs.Empty });
+                    if (!autoBattle.Checked || !form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("取消转换没有保留未保存草稿。");
+
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Discard);
+                    reload.Invoke(form, new object[] { null, EventArgs.Empty });
+                    if (autoBattle.Checked || form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("放弃改动后没有重新加载基线。");
+
+                    autoBattle.Checked = true;
+                    bool saveCalled = false;
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Save);
+                    form.SetSaveForUnsavedPromptForTest(delegate
+                    {
+                        saveCalled = true;
+                        return false;
+                    });
+                    reload.Invoke(form, new object[] { null, EventArgs.Empty });
+                    if (!saveCalled || !autoBattle.Checked || !form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("保存失败后仍继续执行了转换。");
+
+                    saveCalled = false;
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Save);
+                    form.SetSaveForUnsavedPromptForTest(delegate
+                    {
+                        saveCalled = true;
+                        return true;
+                    });
+                    reload.Invoke(form, new object[] { null, EventArgs.Empty });
+                    if (!saveCalled || autoBattle.Checked || form.HasUnsavedChangesForTest())
+                        throw new InvalidDataException("保存成功后没有继续执行转换。");
+
+                    autoBattle.Checked = true;
+                    MethodInfo closing = typeof(MainForm).GetMethod(
+                        "MainForm_FormClosing",
+                        privateInstance);
+                    if (closing == null)
+                        throw new MissingMethodException("MainForm", "MainForm_FormClosing");
+                    FormClosingEventArgs cancelArgs = new FormClosingEventArgs(
+                        CloseReason.UserClosing,
+                        false);
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Cancel);
+                    closing.Invoke(form, new object[] { form, cancelArgs });
+                    if (!cancelArgs.Cancel)
+                        throw new InvalidDataException("取消关闭时窗体没有被保留。");
+
+                    FormClosingEventArgs discardArgs = new FormClosingEventArgs(
+                        CloseReason.UserClosing,
+                        false);
+                    form.SetUnsavedDecisionForTest(UnsavedChangesDecision.Discard);
+                    closing.Invoke(form, new object[] { form, discardArgs });
+                    if (discardArgs.Cancel)
+                        throw new InvalidDataException("放弃改动后关闭仍被错误阻止。");
+                }
+                File.Delete(secondSlotPath);
+
                 if (args.Length == 3)
                 {
                     string prefix = args[2];
