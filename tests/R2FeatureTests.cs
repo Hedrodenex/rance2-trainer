@@ -41,6 +41,8 @@ namespace R2Trainer.Tests
                 Console.WriteLine("backup.validation=OK");
                 TestEquipmentCatalog();
                 Console.WriteLine("equipment.catalog=OK");
+                TestItemChangeRules();
+                Console.WriteLine("equipment.itemChange=OK");
                 TestDiagnostics();
                 Console.WriteLine("diagnostics=OK");
                 TestProgress(args[1]);
@@ -616,6 +618,65 @@ namespace R2Trainer.Tests
             Assert(legacyMiri != null && legacyMiri.Damage == 12 && legacyMiri.Stamina == 5, "Miri legacy weapon id 5");
             Assert(EquipmentCatalog.FindItem(1).BonusStatIndex == 0 && EquipmentCatalog.FindItem(3).BonusStatIndex == 2 &&
                 EquipmentCatalog.FindItem(4).BonusStatIndex == 5, "accessory bonus mapping");
+        }
+
+        private static void TestItemChangeRules()
+        {
+            long[] stats = { 12, 12, 12, 10, 10, 10 };
+            string error = "unchanged";
+
+            Assert(
+                EquipmentCatalog.TryApplyItemChange(0, 3, stats, out error),
+                "no item to destruction mouse should be accepted");
+            Assert(error.Length == 0 && stats[2] == 14 &&
+                stats[0] == 12 && stats[1] == 12 &&
+                stats[3] == 10 && stats[4] == 10 && stats[5] == 10,
+                "no item to destruction mouse should add +2 damage only");
+
+            Assert(
+                EquipmentCatalog.TryApplyItemChange(3, 1, stats, out error),
+                "known item replacement should be accepted");
+            Assert(stats[0] == 14 && stats[2] == 12 &&
+                stats[1] == 12 && stats[3] == 10 &&
+                stats[4] == 10 && stats[5] == 10,
+                "known item replacement should remove the old bonus and add the new one");
+
+            Assert(
+                EquipmentCatalog.TryApplyItemChange(1, 0, stats, out error),
+                "known item to no item should be accepted");
+            Assert(error.Length == 0 && stats[0] == 12 &&
+                stats[1] == 12 && stats[2] == 12 &&
+                stats[3] == 10 && stats[4] == 10 && stats[5] == 10,
+                "known item to no item should remove only its bonus");
+
+            long[] unknown = { 15, 12, 12, 10, 10, 10 };
+            long[] before = (long[])unknown.Clone();
+            error = String.Empty;
+            Assert(
+                !EquipmentCatalog.TryApplyItemChange(9, 3, unknown, out error),
+                "unknown old item must be rejected");
+            Assert(error.Contains("9") && error.Contains("手动") &&
+                SameLongs(unknown, before),
+                "unknown old item rejection should explain manual verification and not mutate stats");
+
+            error = String.Empty;
+            Assert(
+                !EquipmentCatalog.TryApplyItemChange(0, 9, unknown, out error),
+                "unknown target item must be rejected");
+            Assert(error.Contains("9") && SameLongs(unknown, before),
+                "unknown target item rejection must not mutate stats");
+        }
+
+        private static bool SameLongs(long[] left, long[] right)
+        {
+            if (left == null || right == null || left.Length != right.Length)
+                return false;
+            for (int index = 0; index < left.Length; index++)
+            {
+                if (left[index] != right[index])
+                    return false;
+            }
+            return true;
         }
 
         private static CharacterFullState CreateBaselineState(int characterIndex)

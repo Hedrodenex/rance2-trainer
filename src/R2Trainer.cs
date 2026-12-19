@@ -309,7 +309,7 @@ namespace R2Trainer
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "1.2.1";
+        private const string AppVersion = "1.2.2";
 
         private sealed class PreparedLoadout
         {
@@ -1354,34 +1354,18 @@ namespace R2Trainer
                 return;
             try
             {
-                DataGridViewRow row = gridCombat.Rows[index];
-                int oldId = GridInt(row, 12);
-                if (oldId == choice.Id)
-                    return;
-                ItemDef oldItem = EquipmentCatalog.FindItem(oldId);
-                ItemDef newItem = EquipmentCatalog.FindItem(choice.Id);
-                if (newItem == null)
-                    return;
-                long[] stats = new long[EquipmentCatalog.StatCount];
-                for (int s = 0; s < stats.Length; s++)
-                    stats[s] = GridInt(row, s + 1);
-                EquipmentCatalog.ApplyItemBonusDelta(stats, oldItem, newItem);
-                for (int s = 0; s < stats.Length; s++)
-                {
-                    if (stats[s] < 0 || stats[s] > GrowthRules.MaxStat)
-                        throw new InvalidOperationException("饰品调整后的六维超出 0–65535 范围。");
-                }
                 updatingEquipControls = true;
                 try
                 {
-                    for (int s = 0; s < stats.Length; s++)
-                        row.Cells[s + 1].Value = (int)stats[s];
-                    row.Cells[12].Value = newItem.Id;
+                    ApplyItemChangeCore(index, choice.Id);
                 }
                 finally
                 {
                     updatingEquipControls = false;
                 }
+                ItemDef newItem = EquipmentCatalog.FindItem(choice.Id);
+                if (newItem == null)
+                    throw new InvalidOperationException("目标饰品不在已确认目录中。");
                 UpdateLevelHelper();
                 RefreshProgressAndCheckup();
                 SetState(GameVars.Characters[index].Name + "：已选饰品 " + newItem.Name + "（六维已按原版 ±2 规则调整），点击“应用并保存”写入存档。");
@@ -1391,6 +1375,38 @@ namespace R2Trainer
                 PopulateEquipControls();
                 MessageBox.Show(this, ex.Message, "饰品调整失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        private void ApplyItemChangeCore(int index, int newItemId)
+        {
+            DataGridViewRow row = gridCombat.Rows[index];
+            int oldItemId = GridInt(row, 12);
+            if (oldItemId == newItemId)
+                return;
+
+            long[] stats = new long[EquipmentCatalog.StatCount];
+            for (int s = 0; s < stats.Length; s++)
+                stats[s] = GridInt(row, s + 1);
+            string itemError;
+            if (!EquipmentCatalog.TryApplyItemChange(
+                oldItemId,
+                newItemId,
+                stats,
+                out itemError))
+            {
+                throw new InvalidOperationException(
+                    GameVars.Characters[index].Name + "：" + itemError);
+            }
+            for (int s = 0; s < stats.Length; s++)
+            {
+                if (stats[s] < 0 || stats[s] > GrowthRules.MaxStat)
+                    throw new InvalidOperationException(
+                        "饰品调整后的六维超出 0–65535 范围。");
+            }
+
+            for (int s = 0; s < stats.Length; s++)
+                row.Cells[s + 1].Value = (int)stats[s];
+            row.Cells[12].Value = newItemId;
         }
 
         private void BestLoadoutOne_Click(object sender, EventArgs e)
@@ -1429,9 +1445,7 @@ namespace R2Trainer
                 updatingEquipControls = true;
                 try
                 {
-                    List<PreparedLoadout> prepared = new List<PreparedLoadout>();
-                    for (int i = 0; i < GameVars.Characters.Length; i++)
-                        prepared.Add(PrepareBestLoadout(i));
+                    List<PreparedLoadout> prepared = PrepareBestLoadouts();
                     for (int i = 0; i < prepared.Count; i++)
                         WritePreparedLoadout(prepared[i]);
                 }
@@ -1451,6 +1465,14 @@ namespace R2Trainer
             }
         }
 
+        private List<PreparedLoadout> PrepareBestLoadouts()
+        {
+            List<PreparedLoadout> prepared = new List<PreparedLoadout>();
+            for (int index = 0; index < GameVars.Characters.Length; index++)
+                prepared.Add(PrepareBestLoadout(index));
+            return prepared;
+        }
+
         private void ApplyBestLoadoutCore(int index)
         {
             WritePreparedLoadout(PrepareBestLoadout(index));
@@ -1461,12 +1483,19 @@ namespace R2Trainer
             DataGridViewRow row = gridCombat.Rows[index];
             BestLoadout best = EquipmentCatalog.GetBestLoadout(index);
             int oldItemId = GridInt(row, 12);
-            ItemDef oldItem = EquipmentCatalog.FindItem(oldItemId);
-            ItemDef newItem = EquipmentCatalog.FindItem(best.ItemId);
             long[] stats = new long[EquipmentCatalog.StatCount];
             for (int s = 0; s < stats.Length; s++)
                 stats[s] = GridInt(row, s + 1);
-            EquipmentCatalog.ApplyItemBonusDelta(stats, oldItem, newItem);
+            string itemError;
+            if (!EquipmentCatalog.TryApplyItemChange(
+                oldItemId,
+                best.ItemId,
+                stats,
+                out itemError))
+            {
+                throw new InvalidOperationException(
+                    GameVars.Characters[index].Name + "：" + itemError);
+            }
             for (int s = 0; s < stats.Length; s++)
             {
                 if (stats[s] < 0 || stats[s] > GrowthRules.MaxStat)

@@ -2,13 +2,13 @@
 
 `Rance2 Save Trainer` 是面向 xsystem35（System 3.5）版 1990 年原版《兰斯2》的离线存档修改器。
 
-当前版本：`1.2.1`
+当前版本：`1.2.2`
 
-发布文件名：`Rance2Trainer-v1.2.1.zip`
+发布文件名：`Rance2Trainer-v1.2.2.zip`
 
 ## 下载
 
-请从 [GitHub Releases](https://github.com/Hedrodenex/rance2-trainer/releases/latest) 下载 `Rance2Trainer-v1.2.1.zip` 及同名 `.sha256` 校验文件。
+请从 [GitHub Releases](https://github.com/Hedrodenex/rance2-trainer/releases/latest) 下载 `Rance2Trainer-v1.2.2.zip` 及同名 `.sha256` 校验文件。
 
 ## 运行要求
 
@@ -55,6 +55,7 @@
 
 - “装备与属性”页按角色列出原版可用武器、防具、饰品（显示原版名称与数值）。选择武器会同步“武器破坏 / 武器 SP”，选择防具会同步防御力，切换饰品会按原版商店规则给对应六维 +2/−2。
 - “当前角色最强配装 / 全员最强配装”为输出向方案：武器取该角色破坏力最高者、防具取防御力最高者、饰品统一为“破壊のマウス（破坏 +2）”。这会包含圣剣、聖鎧、チューリップ１、幻獣の剣等后期装备，提前使用可能影响剧情体验。
+- 手动切换饰品或使用最强配装时，只有旧饰品编号已确认才会自动调整六维；旧编号未知时拒绝修改并提示手动核对，不会在不知道原加成的情况下继续增加新饰品效果。
 - Maria 的チューリップ１需在“剧情物品”页把修复标志设为“已修复（1）”（仅 R 章 / Stage 2·4 有效），否则战斗中无法攻击；体检会提示该项。
 - 体检会保留原版允许的合法例外：シィル 的“防御のローブ”防御 10（事件强化后）、バード 的武器 SP 6、ミリ 的旧编号武器 5。
 
@@ -95,8 +96,8 @@
 下载后请将压缩包与同名 `.sha256` 文件放在同一目录，在 PowerShell 中核对：
 
 ```powershell
-Get-FileHash .\Rance2Trainer-v1.2.1.zip -Algorithm SHA256
-Get-Content .\Rance2Trainer-v1.2.1.zip.sha256
+Get-FileHash .\Rance2Trainer-v1.2.2.zip -Algorithm SHA256
+Get-Content .\Rance2Trainer-v1.2.2.zip.sha256
 ```
 
 两者显示的 SHA-256 应完全一致。解压后可用包内的 `SHA256SUMS.txt` 核对各个发布文件。

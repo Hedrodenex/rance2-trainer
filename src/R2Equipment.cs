@@ -352,12 +352,38 @@ namespace R2Trainer
             };
         }
 
-        public static void ApplyItemBonusDelta(long[] stats, ItemDef oldItem, ItemDef newItem)
+        public static bool TryApplyItemChange(
+            int oldItemId,
+            int newItemId,
+            long[] stats,
+            out string error)
         {
-            if (oldItem != null && oldItem.BonusStatIndex >= 0)
+            if (stats == null)
+                throw new ArgumentNullException("stats");
+            if (stats.Length != StatCount)
+                throw new ArgumentException("六维数组长度不正确。", "stats");
+
+            ItemDef oldItem = FindItem(oldItemId);
+            if (oldItem == null)
+            {
+                error = "当前饰品编号 " + oldItemId +
+                    " 不在已确认目录中，无法判断原六维加成；请手动核对并填写六维。";
+                return false;
+            }
+            ItemDef newItem = FindItem(newItemId);
+            if (newItem == null)
+            {
+                error = "目标饰品编号 " + newItemId +
+                    " 不在已确认目录中，不能自动调整六维。";
+                return false;
+            }
+
+            if (oldItem.BonusStatIndex >= 0)
                 stats[oldItem.BonusStatIndex] -= oldItem.BonusAmount;
-            if (newItem != null && newItem.BonusStatIndex >= 0)
+            if (newItem.BonusStatIndex >= 0)
                 stats[newItem.BonusStatIndex] += newItem.BonusAmount;
+            error = String.Empty;
+            return true;
         }
     }
 }

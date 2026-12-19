@@ -38,6 +38,54 @@ namespace R2Trainer.Tests
             throw new InvalidDataException("剧情物品下拉缺少取值 " + value);
         }
 
+        private static object[] SnapshotCombatRow(DataGridView grid, int rowIndex)
+        {
+            object[] values = new object[12];
+            for (int column = 1; column <= 12; column++)
+                values[column - 1] = grid.Rows[rowIndex].Cells[column].Value;
+            return values;
+        }
+
+        private static bool CombatRowMatches(DataGridView grid, int rowIndex, object[] values)
+        {
+            if (grid.Rows.Count <= rowIndex || values == null || values.Length != 12)
+                return false;
+            for (int column = 1; column <= 12; column++)
+            {
+                if (!Object.Equals(
+                    grid.Rows[rowIndex].Cells[column].Value,
+                    values[column - 1]))
+                    return false;
+            }
+            return true;
+        }
+
+        private static void RestoreCombatRow(DataGridView grid, int rowIndex, object[] values)
+        {
+            for (int column = 1; column <= 12; column++)
+                grid.Rows[rowIndex].Cells[column].Value = values[column - 1];
+        }
+
+        private static object[][] SnapshotCombatRows(DataGridView grid)
+        {
+            object[][] rows = new object[grid.Rows.Count][];
+            for (int index = 0; index < grid.Rows.Count; index++)
+                rows[index] = SnapshotCombatRow(grid, index);
+            return rows;
+        }
+
+        private static bool CombatRowsMatch(DataGridView grid, object[][] rows)
+        {
+            if (rows == null || rows.Length != grid.Rows.Count)
+                return false;
+            for (int index = 0; index < rows.Length; index++)
+            {
+                if (!CombatRowMatches(grid, index, rows[index]))
+                    return false;
+            }
+            return true;
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -224,6 +272,7 @@ namespace R2Trainer.Tests
                             throw new InvalidDataException("改动预览弹窗没有正常构建。");
                     }
 
+                    object[] shielBeforeOverflow = SnapshotCombatRow(grid, 1);
                     grid.Rows[1].Cells[3].Value = 65534;
                     grid.Rows[1].Cells[6].Value = 65535;
                     grid.Rows[1].Cells[12].Value = 4;
@@ -244,6 +293,73 @@ namespace R2Trainer.Tests
                         Convert.ToInt32(grid.Rows[1].Cells[6].Value) != 65535 ||
                         Convert.ToInt32(grid.Rows[1].Cells[12].Value) != 4)
                         throw new InvalidDataException("配装溢出失败时不应留下部分界面修改。");
+                    RestoreCombatRow(grid, 1, shielBeforeOverflow);
+
+                    grid.Rows[3].Cells[12].Value = 9;
+                    object[] unknownItemRow = SnapshotCombatRow(grid, 3);
+                    MethodInfo applyItem = typeof(MainForm).GetMethod(
+                        "ApplyItemChangeCore",
+                        privateInstance);
+                    if (applyItem == null)
+                        throw new MissingMethodException("MainForm", "ApplyItemChangeCore");
+                    bool itemChangeRejected = false;
+                    try
+                    {
+                        applyItem.Invoke(form, new object[] { 3, 3 });
+                    }
+                    catch (TargetInvocationException ex)
+                    {
+                        itemChangeRejected =
+                            ex.InnerException is InvalidOperationException &&
+                            ex.InnerException.Message.Contains("9") &&
+                            ex.InnerException.Message.Contains("手动");
+                    }
+                    if (!itemChangeRejected ||
+                        !CombatRowMatches(grid, 3, unknownItemRow))
+                        throw new InvalidDataException("未知旧饰品的手动切换仍被自动处理或留下了部分修改。");
+
+                    bool bestUnknownRejected = false;
+                    try
+                    {
+                        applyBest.Invoke(form, new object[] { 3 });
+                    }
+                    catch (TargetInvocationException ex)
+                    {
+                        bestUnknownRejected =
+                            ex.InnerException is InvalidOperationException &&
+                            ex.InnerException.Message.Contains("9") &&
+                            ex.InnerException.Message.Contains("手动");
+                    }
+                    if (!bestUnknownRejected ||
+                        !CombatRowMatches(grid, 3, unknownItemRow))
+                        throw new InvalidDataException("未知旧饰品的单角色配装仍被自动处理或留下了部分修改。");
+
+                    object[][] allRowsBefore = SnapshotCombatRows(grid);
+                    MethodInfo prepareAll = typeof(MainForm).GetMethod(
+                        "PrepareBestLoadouts",
+                        privateInstance);
+                    if (prepareAll == null)
+                        throw new MissingMethodException("MainForm", "PrepareBestLoadouts");
+                    bool batchRejected = false;
+                    string batchError = "没有抛出异常";
+                    try
+                    {
+                        prepareAll.Invoke(form, null);
+                    }
+                    catch (TargetInvocationException ex)
+                    {
+                        batchError = ex.InnerException == null
+                            ? "缺少内部异常"
+                            : ex.InnerException.GetType().Name + "：" + ex.InnerException.Message;
+                        batchRejected =
+                            ex.InnerException is InvalidOperationException &&
+                            ex.InnerException.Message.Contains("9");
+                    }
+                    if (!batchRejected || !CombatRowsMatch(grid, allRowsBefore))
+                        throw new InvalidDataException(
+                            "全员配装遇到未知旧饰品时仍写入了部分角色。rejected=" +
+                            batchRejected + "，rowsMatch=" +
+                            CombatRowsMatch(grid, allRowsBefore) + "，" + batchError);
                 }
 
                 string secondSlotPath = Path.Combine(args[0], "bsleep.asd");
