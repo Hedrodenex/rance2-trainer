@@ -38,18 +38,23 @@ function New-SyntheticSave {
     param([string]$Path)
 
     $headerSize = 0x1000
+    $stackOffset = 0x1000
+    $stringOffset = 0x1010
+    $pageOffset = 0x1020
     $valueCount = 65536
     $pageSize = $valueCount * 2
-    $bytes = New-Object byte[] ($headerSize + 16 + $pageSize)
+    $bytes = New-Object byte[] ($pageOffset + 16 + $pageSize)
 
     $signature = [Text.Encoding]::ASCII.GetBytes('System3.5 SavaData(c)ALICE-SOFT')
     [Array]::Copy($signature, 0, $bytes, 0, $signature.Length)
     Write-Int32 $bytes 0x20 0x350200
-    Write-Int32 $bytes 0x870 $headerSize
-    Write-Int32 $bytes $headerSize $pageSize
-    Write-Int32 $bytes ($headerSize + 4) 0
+    Write-Int32 $bytes 0x860 $stackOffset
+    Write-Int32 $bytes 0x864 $stringOffset
+    Write-Int32 $bytes 0x870 $pageOffset
+    Write-Int32 $bytes $pageOffset $pageSize
+    Write-Int32 $bytes ($pageOffset + 4) 0
 
-    $valueOffset = $headerSize + 16
+    $valueOffset = $pageOffset + 16
     Set-UInt16 $bytes ($valueOffset + 94 * 2) 240
     Set-UInt16 $bytes ($valueOffset + 198 * 2) 7
     Set-UInt16 $bytes ($valueOffset + 95 * 2) 3

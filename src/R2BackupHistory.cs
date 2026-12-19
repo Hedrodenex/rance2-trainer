@@ -21,6 +21,8 @@ namespace R2Trainer
         public SnapshotKind Kind;
         public string Note;
         public long Size;
+        public bool IsValid;
+        public string ValidationError;
 
         public string KindLabel
         {
@@ -54,7 +56,20 @@ namespace R2Trainer
 
         public static BackupEntry CreateSnapshot(string savePath, SnapshotKind requestedKind, string note)
         {
-            SaveFile.ValidateFile(savePath);
+            SaveFile save = SaveFile.Load(savePath);
+            return CreateSnapshotCore(
+                savePath,
+                save.ToArray(),
+                requestedKind,
+                note);
+        }
+
+        private static BackupEntry CreateSnapshotCore(
+            string savePath,
+            byte[] bytes,
+            SnapshotKind requestedKind,
+            string note)
+        {
             string backupDir = GetBackupDirectory(savePath);
             Directory.CreateDirectory(backupDir);
 
@@ -64,25 +79,47 @@ namespace R2Trainer
             else if (kind == SnapshotKind.Original)
                 kind = SnapshotKind.Auto;
 
+            string cleanNote = CleanNote(note);
             DateTime stamp = DateTime.Now;
             string prefix = PrefixFor(kind);
             string targetPath = null;
             for (int attempt = 0; attempt < 5000; attempt++)
             {
-                string name = prefix + "-" + stamp.ToString(TimestampFormat, CultureInfo.InvariantCulture) + ".asd";
-                string candidate = Path.Combine(backupDir, name);
-                if (!File.Exists(candidate))
-                {
-                    targetPath = candidate;
-                    break;
-                }
+                string name = prefix + "-"
+                    + stamp.ToString(TimestampFormat, CultureInfo.InvariantCulture)
+                    + ".asd";
                 stamp = stamp.AddMilliseconds(1);
+                string candidate = Path.Combine(backupDir, name);
+                if (File.Exists(candidate))
+                    continue;
+
+                string tempPath = Path.Combine(
+                    backupDir,
+                    "." + name + "." + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    WriteAndFlush(tempPath, bytes);
+                    SaveFile.ValidateFile(tempPath);
+                    try
+                    {
+                        File.Move(tempPath, candidate);
+                        targetPath = candidate;
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (!File.Exists(candidate))
+                            throw;
+                    }
+                }
+                finally
+                {
+                    TryDelete(tempPath);
+                }
             }
             if (targetPath == null)
                 throw new IOException("无法生成唯一的快照文件名。");
 
-            File.Copy(savePath, targetPath, false);
-            string cleanNote = CleanNote(note);
             if (cleanNote.Length > 0)
                 WriteNoteFile(targetPath, cleanNote);
             Prune(backupDir);
@@ -127,7 +164,14 @@ namespace R2Trainer
 
         private static bool HasOriginal(string backupDir)
         {
-            return Directory.GetFiles(backupDir, "original-*.asd").Length > 0;
+            string[] files = Directory.GetFiles(backupDir, "original-*.asd");
+            for (int index = 0; index < files.Length; index++)
+            {
+                string error;
+                if (TryValidateSnapshot(files[index], out error))
+                    return true;
+            }
+            return false;
         }
 
         private static void Prune(string backupDir)
@@ -188,6 +232,8 @@ namespace R2Trainer
                 timestamp = File.GetLastWriteTime(filePath);
 
             FileInfo info = new FileInfo(filePath);
+            string validationError;
+            bool isValid = TryValidateSnapshot(filePath, out validationError);
             return new BackupEntry
             {
                 FilePath = filePath,
@@ -195,7 +241,9 @@ namespace R2Trainer
                 Timestamp = timestamp,
                 Kind = kind,
                 Note = ReadNote(filePath),
-                Size = info.Length
+                Size = info.Length,
+                IsValid = isValid,
+                ValidationError = validationError
             };
         }
 
@@ -225,7 +273,20 @@ namespace R2Trainer
 
         private static void WriteNoteFile(string snapshotPath, string cleanNote)
         {
-            File.WriteAllText(NotePathFor(snapshotPath), cleanNote, new UTF8Encoding(false));
+            string notePath = NotePathFor(snapshotPath);
+            string tempPath = notePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tempPath, cleanNote, new UTF8Encoding(false));
+                if (File.Exists(notePath))
+                    File.Replace(tempPath, notePath, null);
+                else
+                    File.Move(tempPath, notePath);
+            }
+            finally
+            {
+                TryDelete(tempPath);
+            }
         }
 
         private static string NotePathFor(string snapshotPath)
@@ -241,6 +302,46 @@ namespace R2Trainer
             if (clean.Length > MaxNoteLength)
                 clean = clean.Substring(0, MaxNoteLength);
             return clean;
+        }
+
+        private static bool TryValidateSnapshot(string path, out string error)
+        {
+            try
+            {
+                SaveFile.ValidateFile(path);
+                error = String.Empty;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static void WriteAndFlush(string path, byte[] bytes)
+        {
+            using (FileStream stream = new FileStream(
+                path,
+                FileMode.Create,
+                FileAccess.Write,
+                FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+        }
+
+        private static void TryDelete(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch
+            {
+            }
         }
     }
 }

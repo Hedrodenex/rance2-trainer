@@ -362,6 +362,62 @@ namespace R2Trainer.Tests
                 }
                 File.Delete(secondSlotPath);
 
+                string corruptGameDir = Path.Combine(args[0], "ui-corrupt-snapshots");
+                string corruptSave = Path.Combine(corruptGameDir, "asleep.asd");
+                string corruptBackupDir = BackupHistory.GetBackupDirectory(corruptSave);
+                string corruptSnapshot = Path.Combine(
+                    corruptBackupDir,
+                    "original-20200101-000000-000.asd");
+                Directory.CreateDirectory(corruptBackupDir);
+                File.Copy(expectedSave, corruptSave, true);
+                File.WriteAllBytes(corruptSnapshot, new byte[64]);
+                try
+                {
+                    using (MainForm form = new MainForm())
+                    {
+                        form.ConfigureStartup(corruptGameDir, 0);
+                        MethodInfo load = typeof(MainForm).GetMethod(
+                            "MainForm_Load",
+                            BindingFlags.Instance | BindingFlags.NonPublic);
+                        load.Invoke(form, new object[] { EventArgs.Empty, EventArgs.Empty });
+
+                        BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+                        ListView backups = (ListView)typeof(MainForm)
+                            .GetField("lvBackups", privateInstance)
+                            .GetValue(form);
+                        TextBox note = (TextBox)typeof(MainForm)
+                            .GetField("txtBackupNote", privateInstance)
+                            .GetValue(form);
+                        Button saveNote = (Button)typeof(MainForm)
+                            .GetField("btnSaveNote", privateInstance)
+                            .GetValue(form);
+                        Button restore = (Button)typeof(MainForm)
+                            .GetField("btnRestoreSnapshot", privateInstance)
+                            .GetValue(form);
+                        if (backups == null || note == null ||
+                            saveNote == null || restore == null ||
+                            backups.Items.Count != 1)
+                            throw new InvalidDataException("损坏快照界面夹具没有正确加载。");
+
+                        ListViewItem item = backups.Items[0];
+                        if (item.SubItems[1].Text != "损坏" ||
+                            !item.SubItems[3].Text.StartsWith("无法读取：", StringComparison.Ordinal))
+                            throw new InvalidDataException("损坏快照没有在列表中显示为不可用并附带原因。");
+                        item.Selected = true;
+                        MethodInfo updateButtons = typeof(MainForm).GetMethod(
+                            "UpdateHistoryButtons",
+                            privateInstance);
+                        updateButtons.Invoke(form, null);
+                        if (note.Enabled || saveNote.Enabled || restore.Enabled)
+                            throw new InvalidDataException("损坏快照仍允许编辑备注或恢复。");
+                    }
+                }
+                finally
+                {
+                    if (Directory.Exists(corruptGameDir))
+                        Directory.Delete(corruptGameDir, true);
+                }
+
                 if (args.Length == 3)
                 {
                     string prefix = args[2];

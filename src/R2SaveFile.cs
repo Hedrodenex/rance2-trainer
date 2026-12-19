@@ -149,8 +149,13 @@ namespace R2Trainer
     internal sealed class SaveFile
     {
         public const int HeaderSize = 0x1000;
+        public const int StackInfoOffset = 0x860;
+        public const int StringVarsOffset = 0x864;
         public const int VarSysOffset = 0x870;
+        public const int VarSysCount = 256;
         public const int MaxVariables = 65536;
+        public const int MinValueCount = 254;
+        private const int RegionHeaderSize = 16;
 
         private byte[] data;
 
@@ -171,7 +176,7 @@ namespace R2Trainer
                 throw new FileNotFoundException("找不到存档文件。", path);
 
             byte[] bytes = File.ReadAllBytes(path);
-            if (bytes.Length < HeaderSize + 16)
+            if (bytes.Length < HeaderSize + RegionHeaderSize)
                 throw new InvalidDataException("存档文件太小，不是 System3.5 存档。");
 
             string signature = Encoding.ASCII.GetString(bytes, 0, 32).TrimEnd('\0');
@@ -182,24 +187,57 @@ namespace R2Trainer
             if (version != 0x350200)
                 throw new InvalidDataException("存档版本不是 0x350200。");
 
-            int pageOffset = ReadInt32(bytes, VarSysOffset);
-            if (pageOffset < HeaderSize || (long)pageOffset + 16L > bytes.Length)
-                throw new InvalidDataException("变量页偏移无效。");
+            List<DataRegion> regions = new List<DataRegion>();
+            ParseStack(bytes, regions);
+            ParseStringVars(bytes, regions);
 
-            int size = ReadInt32(bytes, pageOffset);
-            int pageNo = ReadInt32(bytes, pageOffset + 4);
-            if (pageNo != 0)
+            int pageOffset = -1;
+            int pageSize = 0;
+            for (int pageNumber = 0; pageNumber < VarSysCount; pageNumber++)
+            {
+                int offset = ReadInt32(bytes, VarSysOffset + pageNumber * 4);
+                if (offset == 0)
+                {
+                    if (pageNumber == 0)
+                        throw new InvalidDataException("存档的第 0 页变量不存在。");
+                    continue;
+                }
+
+                EnsureRegionHeader(bytes, offset, "变量页 " + pageNumber);
+                int size = ReadInt32(bytes, offset);
+                int storedPageNumber = ReadInt32(bytes, offset + 4);
+                if (storedPageNumber != pageNumber)
+                    throw new InvalidDataException(
+                        "变量页 " + pageNumber + " 的页号字段为 " + storedPageNumber + "。");
+                if (size <= 0 || (size & 1) != 0 || size > MaxVariables * 2)
+                    throw new InvalidDataException("变量页 " + pageNumber + " 的大小无效。");
+                EnsureRange(
+                    bytes,
+                    offset,
+                    RegionHeaderSize + (long)size,
+                    "变量页 " + pageNumber);
+                if (pageNumber == 0)
+                {
+                    if (size / 2 < MinValueCount)
+                        throw new InvalidDataException("第 0 页变量数量不足以包含已确认字段。");
+                    pageOffset = offset;
+                    pageSize = size;
+                }
+                regions.Add(new DataRegion(
+                    offset,
+                    offset + RegionHeaderSize + size,
+                    "变量页 " + pageNumber));
+            }
+            if (pageOffset < 0)
                 throw new InvalidDataException("存档的第 0 页变量不存在。");
-            if (size <= 0 || (size & 1) != 0 || size > MaxVariables * 2 ||
-                (long)pageOffset + 16L + size > bytes.Length)
-                throw new InvalidDataException("变量页大小无效。");
+            ValidateRegions(regions);
 
             SaveFile result = new SaveFile();
             result.FilePath = Path.GetFullPath(path);
             result.data = bytes;
             result.PageOffset = pageOffset;
-            result.ValueOffset = pageOffset + 16;
-            result.ValueCount = size / 2;
+            result.ValueOffset = pageOffset + RegionHeaderSize;
+            result.ValueCount = pageSize / 2;
             return result;
         }
 
@@ -259,9 +297,107 @@ namespace R2Trainer
 
         public static void ValidateFile(string path)
         {
-            SaveFile loaded = Load(path);
-            if (loaded.ValueCount <= 0)
-                throw new InvalidDataException("自检失败：没有变量页。");
+            Load(path);
+        }
+
+        private static void ParseStack(byte[] bytes, IList<DataRegion> regions)
+        {
+            int offset = ReadInt32(bytes, StackInfoOffset);
+            if (offset == 0)
+                throw new InvalidDataException("存档缺少调用栈区。");
+            EnsureRegionHeader(bytes, offset, "调用栈");
+            int size = ReadInt32(bytes, offset);
+            if (size < 0)
+                throw new InvalidDataException("调用栈长度无效。");
+            EnsureRange(bytes, offset, RegionHeaderSize + (long)size, "调用栈");
+            regions.Add(new DataRegion(
+                offset,
+                offset + RegionHeaderSize + size,
+                "调用栈"));
+        }
+
+        private static void ParseStringVars(byte[] bytes, IList<DataRegion> regions)
+        {
+            int offset = ReadInt32(bytes, StringVarsOffset);
+            if (offset == 0)
+                throw new InvalidDataException("存档缺少字符串变量区。");
+            EnsureRegionHeader(bytes, offset, "字符串变量");
+            int byteSize = ReadInt32(bytes, offset);
+            int count = ReadInt32(bytes, offset + 4);
+            int maxLength = ReadInt32(bytes, offset + 8);
+            if (byteSize < 0 || count < 0 || maxLength < 0)
+                throw new InvalidDataException("字符串变量区头部无效。");
+            EnsureRange(
+                bytes,
+                offset,
+                RegionHeaderSize + (long)byteSize,
+                "字符串变量");
+
+            int cursor = offset + RegionHeaderSize;
+            int end = cursor + byteSize;
+            for (int index = 0; index < count; index++)
+            {
+                int zero = FindZero(bytes, cursor, end);
+                if (zero < 0)
+                    throw new InvalidDataException("字符串变量区中的字符串数量或长度不匹配。");
+                cursor = zero + 1;
+            }
+            if (cursor != end)
+                throw new InvalidDataException("字符串变量区存在未声明的额外字节。");
+            regions.Add(new DataRegion(offset, end, "字符串变量"));
+        }
+
+        private static void EnsureRegionHeader(
+            byte[] bytes,
+            int offset,
+            string name)
+        {
+            EnsureRange(bytes, offset, RegionHeaderSize, name + " 头部");
+        }
+
+        private static void EnsureRange(
+            byte[] bytes,
+            int offset,
+            long length,
+            string name)
+        {
+            if (offset < HeaderSize ||
+                length < 0 ||
+                (long)offset + length > bytes.Length)
+            {
+                throw new InvalidDataException(name + " 的偏移或长度越界。");
+            }
+        }
+
+        private static void ValidateRegions(IList<DataRegion> regions)
+        {
+            List<DataRegion> sorted = new List<DataRegion>(regions);
+            sorted.Sort(delegate(DataRegion left, DataRegion right)
+            {
+                int compared = left.Start.CompareTo(right.Start);
+                if (compared != 0)
+                    return compared;
+                return left.End.CompareTo(right.End);
+            });
+            for (int index = 1; index < sorted.Count; index++)
+            {
+                if (sorted[index].Start < sorted[index - 1].End)
+                {
+                    throw new InvalidDataException(
+                        sorted[index - 1].Name + " 与 " +
+                        sorted[index].Name + " 的存储区域重叠。");
+                }
+            }
+        }
+
+        private static int FindZero(byte[] bytes, int start, int end)
+        {
+            for (int offset = start; offset < end; offset++)
+            {
+                if (bytes[offset] == 0)
+                    return offset;
+            }
+            return -1;
         }
 
         private static int ReadInt32(byte[] buffer, int offset)
@@ -281,6 +417,20 @@ namespace R2Trainer
         {
             buffer[offset] = (byte)(value & 0xff);
             buffer[offset + 1] = (byte)((value >> 8) & 0xff);
+        }
+
+        private sealed class DataRegion
+        {
+            public readonly int Start;
+            public readonly int End;
+            public readonly string Name;
+
+            public DataRegion(int start, int end, string name)
+            {
+                Start = start;
+                End = end;
+                Name = name;
+            }
         }
     }
 }

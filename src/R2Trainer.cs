@@ -2949,9 +2949,11 @@ namespace R2Trainer
                         ListViewItem item = new ListViewItem(entry.Timestamp == DateTime.MinValue
                             ? String.Empty
                             : entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss"));
-                        item.SubItems.Add(entry.KindLabel);
+                        item.SubItems.Add(entry.IsValid ? entry.KindLabel : "损坏");
                         item.SubItems.Add(FormatSize(entry.Size));
-                        item.SubItems.Add(entry.Note);
+                        item.SubItems.Add(entry.IsValid
+                            ? entry.Note
+                            : "无法读取：" + entry.ValidationError);
                         item.Tag = entry;
                         lvBackups.Items.Add(item);
                         if (selectPath != null && String.Equals(entry.FilePath, selectPath, StringComparison.OrdinalIgnoreCase))
@@ -2996,11 +2998,12 @@ namespace R2Trainer
                 return;
             BackupEntry entry = SelectedBackup();
             bool hasSave = save != null && currentPath != null;
-            txtBackupNote.Enabled = entry != null;
-            btnSaveNote.Enabled = entry != null;
+            txtBackupNote.Enabled = entry != null && entry.IsValid;
+            btnSaveNote.Enabled = entry != null && entry.IsValid;
             bool running = ProcessGuard.IsGameRunning();
             btnSnapshotNow.Enabled = hasSave && !running;
-            btnRestoreSnapshot.Enabled = entry != null && hasSave && !running;
+            btnRestoreSnapshot.Enabled =
+                entry != null && entry.IsValid && hasSave && !running;
         }
 
         private void SaveBackupNote_Click(object sender, EventArgs e)
@@ -3009,6 +3012,11 @@ namespace R2Trainer
             if (entry == null)
             {
                 MessageBox.Show(this, "请先在列表中选中一个快照。", "没有选中快照", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!entry.IsValid)
+            {
+                MessageBox.Show(this, "该快照已损坏，不能编辑备注。", "快照损坏", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             try
@@ -3057,6 +3065,11 @@ namespace R2Trainer
             if (entry == null)
             {
                 MessageBox.Show(this, "请先在列表中选中一个快照。", "没有选中快照", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!entry.IsValid)
+            {
+                MessageBox.Show(this, "该快照已损坏，无法安全恢复。", "快照损坏", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             if (currentPath == null || save == null)
@@ -3156,7 +3169,8 @@ namespace R2Trainer
             {
                 BackupEntry entry = SelectedBackup();
                 btnSnapshotNow.Enabled = hasSave && !running;
-                btnRestoreSnapshot.Enabled = entry != null && hasSave && !running;
+                btnRestoreSnapshot.Enabled =
+                    entry != null && entry.IsValid && hasSave && !running;
             }
         }
 

@@ -37,6 +37,8 @@ namespace R2Trainer.Tests
                 Console.WriteLine("writer.restore=OK");
                 TestBackupHistory(tempRoot, args[1]);
                 Console.WriteLine("backup.history=OK");
+                TestCorruptSnapshotHandling(tempRoot, args[1]);
+                Console.WriteLine("backup.validation=OK");
                 TestEquipmentCatalog();
                 Console.WriteLine("equipment.catalog=OK");
                 TestDiagnostics();
@@ -191,22 +193,167 @@ namespace R2Trainer.Tests
             Array.Copy(bytes, 0, buffer, offset, bytes.Length);
         }
 
+        private static void AssertInvalidMutation(
+            string tempRoot,
+            string name,
+            byte[] valid,
+            Action<byte[]> mutate,
+            string message)
+        {
+            byte[] bytes = (byte[])valid.Clone();
+            mutate(bytes);
+            string path = Path.Combine(tempRoot, name);
+            File.WriteAllBytes(path, bytes);
+            AssertInvalidData(delegate { SaveFile.Load(path); }, message);
+        }
+
         private static void TestMalformedSave(string tempRoot, string savePath)
         {
             byte[] valid = File.ReadAllBytes(savePath);
+            int stackOffset = BitConverter.ToInt32(valid, SaveFile.StackInfoOffset);
+            int stringOffset = BitConverter.ToInt32(valid, SaveFile.StringVarsOffset);
             int pageOffset = BitConverter.ToInt32(valid, SaveFile.VarSysOffset);
 
-            string badOffsetPath = Path.Combine(tempRoot, "bad-offset.asd");
-            byte[] badOffset = (byte[])valid.Clone();
-            WriteInt32(badOffset, SaveFile.VarSysOffset, 0x7FFFFFF0);
-            File.WriteAllBytes(badOffsetPath, badOffset);
-            AssertInvalidData(delegate { SaveFile.Load(badOffsetPath); }, "oversized page offset must fail with InvalidDataException");
+            AssertInvalidMutation(
+                tempRoot,
+                "missing-stack.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, SaveFile.StackInfoOffset, 0);
+                },
+                "missing call stack region must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "bad-stack-offset.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, SaveFile.StackInfoOffset, 0x7FFFFFF0);
+                },
+                "oversized call stack offset must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "bad-stack-size.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, stackOffset, valid.Length);
+                },
+                "oversized call stack length must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "missing-strings.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, SaveFile.StringVarsOffset, 0);
+                },
+                "missing string variable region must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "string-count-mismatch.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, stringOffset + 4, 1);
+                },
+                "string count larger than stored NUL-terminated values must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "string-extra-bytes.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, stringOffset, 1);
+                },
+                "undeclared trailing bytes in string variable region must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "string-missing-nul.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, stringOffset, 3);
+                    WriteInt32(bytes, stringOffset + 4, 1);
+                    bytes[stringOffset + 16] = (byte)'a';
+                    bytes[stringOffset + 17] = (byte)'b';
+                    bytes[stringOffset + 18] = (byte)'c';
+                },
+                "string value without a terminating NUL must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "overlapping-regions.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, SaveFile.StringVarsOffset, stackOffset);
+                },
+                "overlapping stored regions must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "bad-page-offset.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, SaveFile.VarSysOffset, 0x7FFFFFF0);
+                },
+                "oversized page offset must fail with InvalidDataException");
+            AssertInvalidMutation(
+                tempRoot,
+                "bad-page-number.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, pageOffset + 4, 1);
+                },
+                "page number mismatch must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "odd-size.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, pageOffset, 3);
+                },
+                "odd variable page size must be rejected");
+            AssertInvalidMutation(
+                tempRoot,
+                "short-page.asd",
+                valid,
+                delegate(byte[] bytes)
+                {
+                    WriteInt32(bytes, pageOffset, 253 * 2);
+                },
+                "page zero with fewer than 254 values must be rejected");
 
-            string oddSizePath = Path.Combine(tempRoot, "odd-size.asd");
-            byte[] oddSize = (byte[])valid.Clone();
-            WriteInt32(oddSize, pageOffset, 3);
-            File.WriteAllBytes(oddSizePath, oddSize);
-            AssertInvalidData(delegate { SaveFile.Load(oddSizePath); }, "odd variable page size must be rejected");
+            SaveFile normal = SaveFile.Load(savePath);
+            Assert(normal.ValueCount == 65536 && normal.Get(GameVars.Money) == 240,
+                "valid fixture must continue to parse");
+
+            byte[] oddPage = new byte[valid.Length + 1];
+            Array.Copy(valid, oddPage, valid.Length);
+            int pageLength = 16 + BitConverter.ToInt32(valid, pageOffset);
+            Buffer.BlockCopy(valid, pageOffset, oddPage, pageOffset + 1, pageLength);
+            WriteInt32(oddPage, SaveFile.VarSysOffset, pageOffset + 1);
+            string oddPagePath = Path.Combine(tempRoot, "odd-page-offset.asd");
+            File.WriteAllBytes(oddPagePath, oddPage);
+            SaveFile odd = SaveFile.Load(oddPagePath);
+            Assert(odd.PageOffset == pageOffset + 1 && (odd.PageOffset & 1) == 1 &&
+                odd.Get(GameVars.Money) == 240,
+                "odd page offset used by real saves must remain valid");
+
+            int extraPageOffset = valid.Length;
+            byte[] withExtraPage = new byte[valid.Length + 16 + 4 + 7];
+            Array.Copy(valid, withExtraPage, valid.Length);
+            WriteInt32(withExtraPage, SaveFile.VarSysOffset + 4, extraPageOffset);
+            WriteInt32(withExtraPage, extraPageOffset, 4);
+            WriteInt32(withExtraPage, extraPageOffset + 4, 1);
+            string extraPagePath = Path.Combine(tempRoot, "extra-page.asd");
+            File.WriteAllBytes(extraPagePath, withExtraPage);
+            SaveFile extra = SaveFile.Load(extraPagePath);
+            Assert(extra.Get(GameVars.Money) == 240,
+                "valid unknown extra pages and trailing bytes must be accepted");
         }
 
         private static BackupEntry FindEntry(List<BackupEntry> entries, string path)
@@ -228,6 +375,8 @@ namespace R2Trainer.Tests
 
             BackupEntry original = BackupHistory.CreateSnapshot(save, SnapshotKind.Auto, String.Empty);
             Assert(original.Kind == SnapshotKind.Original, "first snapshot should be original");
+            Assert(original.IsValid && String.IsNullOrEmpty(original.ValidationError),
+                "new original snapshot should validate");
             Assert(SaveFile.Load(original.FilePath).Get(GameVars.Money) == 240, "original snapshot content");
             Assert(BackupHistory.GetBackupDirectory(save) == Path.Combine(Path.Combine(gameDir, "backups"), "asleep"), "backup directory layout");
 
@@ -255,7 +404,8 @@ namespace R2Trainer.Tests
             BackupHistory.SaveNote(manual.FilePath, "Boss 战前");
             entries = BackupHistory.List(save);
             BackupEntry updated = FindEntry(entries, manual.FilePath);
-            Assert(updated != null && updated.Note == "Boss 战前", "note persistence");
+            Assert(updated != null && updated.Note == "Boss 战前" && updated.IsValid,
+                "note persistence");
 
             for (int i = 0; i < 24; i++)
                 BackupHistory.CreateSnapshot(save, SnapshotKind.Auto, "批量 " + i);
@@ -277,6 +427,56 @@ namespace R2Trainer.Tests
             Assert(manualCount == 1 && originalCount == 1, "manual and original snapshots must be kept");
             Assert(FindEntry(entries, original.FilePath) != null, "original snapshot file must remain");
             Assert(FindEntry(entries, manual.FilePath) != null, "manual snapshot file must remain");
+        }
+
+        private static void TestCorruptSnapshotHandling(string tempRoot, string savePath)
+        {
+            string gameDir = Path.Combine(tempRoot, "corrupt-snapshots");
+            Directory.CreateDirectory(gameDir);
+            string save = Path.Combine(gameDir, "asleep.asd");
+            File.Copy(savePath, save, true);
+
+            string backupDir = BackupHistory.GetBackupDirectory(save);
+            Directory.CreateDirectory(backupDir);
+            string corruptOriginal = Path.Combine(
+                backupDir,
+                "original-20200101-000000-000.asd");
+            File.WriteAllBytes(corruptOriginal, new byte[64]);
+            File.WriteAllText(corruptOriginal + ".note.txt", "损坏项备注");
+
+            List<BackupEntry> entries = BackupHistory.List(save);
+            BackupEntry corrupt = FindEntry(entries, corruptOriginal);
+            Assert(corrupt != null && !corrupt.IsValid &&
+                !String.IsNullOrEmpty(corrupt.ValidationError),
+                "corrupt snapshot should be listed with a validation error");
+
+            BackupEntry created = BackupHistory.CreateSnapshot(
+                save,
+                SnapshotKind.Manual,
+                "新的有效快照");
+            Assert(created.Kind == SnapshotKind.Original && created.IsValid,
+                "corrupt original must not prevent creating a valid original snapshot");
+            Assert(!String.Equals(
+                created.FilePath,
+                corruptOriginal,
+                StringComparison.OrdinalIgnoreCase),
+                "valid original snapshot must use a new path");
+
+            BackupHistory.SaveNote(created.FilePath, "有效备注");
+            entries = BackupHistory.List(save);
+            BackupEntry reloaded = FindEntry(entries, created.FilePath);
+            corrupt = FindEntry(entries, corruptOriginal);
+            Assert(reloaded != null && reloaded.IsValid && reloaded.Note == "有效备注",
+                "valid snapshot and note should reload cleanly");
+            Assert(corrupt != null && !corrupt.IsValid,
+                "corrupt snapshot should remain marked invalid");
+
+            string[] files = Directory.GetFiles(backupDir);
+            for (int index = 0; index < files.Length; index++)
+            {
+                Assert(!files[index].EndsWith(".tmp", StringComparison.OrdinalIgnoreCase),
+                    "snapshot operations must not leave temporary files");
+            }
         }
 
         private static void TestProcessGuard()
